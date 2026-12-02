@@ -1,4 +1,5 @@
 import { type ReadSourceFunction } from '~~/lib/core/read-source'
+import { createRequestLimiter } from '~~/lib/core/rate-limit'
 import { tavily } from '@tavily/core'
 import Firecrawl, {
   type Document,
@@ -37,6 +38,7 @@ export type WebSearchConfig = {
   provider: ConfigWebSearchProvider
   apiKey?: string
   apiBase?: string
+  concurrencyLimit?: number
   googlePseId?: string
   tavilyAdvancedSearch?: boolean
   tavilySearchTopic?: 'general' | 'news' | 'finance'
@@ -498,10 +500,22 @@ export async function searchWeb(
   }
 }
 
+export function isFirecrawlCompatibleProvider(provider: ConfigWebSearchProvider) {
+  return provider === 'firecrawl' || provider === 'crw'
+}
+
 /** Create a reusable search function bound to a fixed config snapshot. */
 export function createWebSearch(config: WebSearchConfig): WebSearchFunction {
-  const search: WebSearchFunction = (query, options) => searchWeb(config, query, options)
-  search.readSource = createReadSource(config)
+  const limiter = createRequestLimiter({
+    concurrency: config.concurrencyLimit,
+    retryOnRateLimit: isFirecrawlCompatibleProvider(config.provider),
+  })
+  const search: WebSearchFunction = (query, options) =>
+    limiter.run(() => searchWeb(config, query, options), options.signal)
+  const rawReadSource = createReadSource(config)
+  search.readSource = rawReadSource
+    ? (url, options) => limiter.run(() => rawReadSource(url, options), options.signal)
+    : undefined
   search.provider = config.provider
   return search
 }

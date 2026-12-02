@@ -1,6 +1,13 @@
 import { deepResearch } from '~~/lib/core/deep-research'
 import {
+  createRequestLimiter,
+  normalizeConcurrencyLimit,
+  type RequestLimiter,
+} from '~~/lib/core/rate-limit'
+import {
   createReadSource,
+  isFirecrawlCompatibleProvider,
+  resolveWebSearchApiBase,
   searchWeb,
   type WebSearchFunction,
   type WebSearchOptions,
@@ -62,7 +69,9 @@ export default defineEventHandler(async (event) => {
   serverWebSearch.provider = runtimeConfig.public.webSearchProvider as ConfigWebSearchProvider
 
   // Create server-side pLimit instance
-  const serverPLimit = pLimit(runtimeConfig.public.webSearchConcurrencyLimit)
+  const serverPLimit = pLimit(
+    normalizeConcurrencyLimit(runtimeConfig.public.webSearchConcurrencyLimit),
+  )
 
   // Set response headers for streaming
   setHeader(event, 'Content-Type', 'text/event-stream')
@@ -133,13 +142,40 @@ export default defineEventHandler(async (event) => {
   return sendStream(event, stream)
 })
 
+const serverSearchLimiters = new Map<string, RequestLimiter>()
+
+function getServerWebSearchLimiter(
+  provider: ConfigWebSearchProvider,
+  apiBase: string | undefined,
+  concurrencyLimit: unknown,
+): RequestLimiter {
+  const normalizedConcurrency = normalizeConcurrencyLimit(concurrencyLimit)
+  const key = `${provider}:${resolveWebSearchApiBase(provider, apiBase) ?? ''}`
+  let limiter = serverSearchLimiters.get(key)
+  if (!limiter) {
+    limiter = createRequestLimiter({
+      concurrency: normalizedConcurrency,
+      retryOnRateLimit: isFirecrawlCompatibleProvider(provider),
+    })
+    serverSearchLimiters.set(key, limiter)
+  } else {
+    limiter.setConcurrency(normalizedConcurrency)
+  }
+  return limiter
+}
+
 export function createServerWebSearch(runtimeConfig: RuntimeConfig): WebSearchFunction {
   const proxyFetch = getServerProxyFetch(proxyEnvFromRuntimeConfig(runtimeConfig))
   if (runtimeConfig.public.webSearchProvider === 'parallel') {
     return createParallelWebSearch({ fetch: proxyFetch })
   }
   const provider = runtimeConfig.public.webSearchProvider as ConfigWebSearchProvider
-  const search: WebSearchFunction = async (query: string, options: WebSearchOptions) => {
+  const limiter = getServerWebSearchLimiter(
+    provider,
+    runtimeConfig.webSearchApiBase,
+    runtimeConfig.public.webSearchConcurrencyLimit,
+  )
+  const runSearch = async (query: string, options: WebSearchOptions) => {
     const sharedConfig = {
       provider,
       apiBase: runtimeConfig.webSearchApiBase,
@@ -170,16 +206,18 @@ export function createServerWebSearch(runtimeConfig: RuntimeConfig): WebSearchFu
       { label: pooledProviders[pooled], signal: options.signal },
     )
   }
+  const search: WebSearchFunction = (query, options) =>
+    limiter.run(() => runSearch(query, options), options.signal)
 
-  let readSource: WebSearchFunction['readSource']
+  let rawReadSource: WebSearchFunction['readSource']
   if (provider === 'firecrawl') {
-    readSource = createReadSource({
+    rawReadSource = createReadSource({
       provider,
       apiKey: runtimeConfig.webSearchApiKey,
       apiBase: runtimeConfig.webSearchApiBase,
     })
   } else if (provider === 'tavily') {
-    readSource = (url, options) =>
+    rawReadSource = (url, options) =>
       getApiKeyPool('tavily', runtimeConfig.webSearchApiKey).withKey(
         (apiKey) => createReadSource({ provider, apiKey })!(url, options),
         {
@@ -193,7 +231,10 @@ export function createServerWebSearch(runtimeConfig: RuntimeConfig): WebSearchFu
         },
       )
   }
-  return Object.assign(search, { readSource })
+  const readSource: WebSearchFunction['readSource'] = rawReadSource
+    ? (url, options) => limiter.run(() => rawReadSource(url, options), options.signal)
+    : undefined
+  return Object.assign(search, { provider, readSource })
 }
 
 /** Providers whose comma-separated keys rotate through an API key pool. */

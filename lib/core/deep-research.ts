@@ -124,9 +124,12 @@ export async function deepResearch({
   const language = languageCode
   const searchLanguage = searchLanguageCode
   const rootQuery = originalQuery ?? query
-  const reader = sourceReader ?? createSourceReader(webSearchFunction.readSource, signal)
-
   const limit = pLimitInstance ?? pLimit(2)
+  const reader =
+    sourceReader ??
+    createSourceReader(webSearchFunction.readSource, signal, {
+      concurrency: Math.min(sourceReadLimits.concurrency, limit.concurrency),
+    })
   const progress = (step: ResearchStep) => {
     throwIfAborted(signal)
     onProgress(step)
