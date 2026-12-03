@@ -1,9 +1,9 @@
 {
   "name": "deep-research-web",
-  "buildCommand": "pnpm generate:optimize",
-  "installCommand": "pnpm install",
+  "buildCommand": "npx --yes --package=node@24.22.3 --package=pnpm@9.15.9 -- pnpm generate:optimize",
+  "installCommand": "npx --yes --package=node@24.22.3 --package=pnpm@9.15.9 -- pnpm install --frozen-lockfile",
   "outputDirectory": ".output/public",
-  "nodeVersion": "22.23.4",
+  "nodeVersion": "24.18.0",
   "headers": [
     {
       "source": "/version.json",
