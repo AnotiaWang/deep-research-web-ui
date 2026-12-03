@@ -1,6 +1,6 @@
 # DeepFolio
 
-**DeepFolio**（原 *Deep Research Web UI*）— **开源深度研究工作台**。从一个问题出发，边查证据边调整方向，最后得到一份可溯源、可修订的报告。
+**DeepFolio**（原 _Deep Research Web UI_）— **开源深度研究工作台**。从一个问题出发，边查证据边调整方向，最后得到一份可溯源、可修订的报告。
 
 [English](README.md) · **中文**
 
@@ -99,17 +99,18 @@ docker run -p 3000:3000 --name deepfolio -d deepfolio
 | 类型 | 支持的服务商 |
 | --- | --- |
 | AI | OpenAI 兼容端点（`openai-compatible`，包括通过自定义 API 地址接入的 [ApiSmart](https://www.apismart.ai)）、SiliconFlow（`siliconflow`）、302.AI（`302-ai`）、DeepSeek（`deepseek`）、OpenRouter（`openrouter`）、Requesty（`requesty`）、Ollama（`ollama`）、LiteLLM（`litellm`）。 |
-| 联网搜索 | Tavily（`tavily`，每月 1,000 免费积分）、[Firecrawl](https://firecrawl.dev)（`firecrawl`，云服务或自托管）、fastCRW（`crw`，云服务或自托管）、Google PSE（`google-pse`）、You.com（`youcom`，免密钥可用）、[Serply](https://serply.io)（`serply`）、Parallel（`parallel`，免费免密钥，仅服务端模式）、[Keenable](https://keenable.ai)（`keenable`，可免密钥使用）。 |
+| 联网搜索 | Tavily（`tavily`，每月 1,000 免费积分）、[Firecrawl](https://firecrawl.dev)（`firecrawl`，云服务或自托管）、fastCRW（`crw`，云服务或自托管）、Google PSE（`google-pse`）、You.com（`youcom`，免密钥可用）、[Serply](https://serply.io)（`serply`）、Parallel（`parallel`，免费免密钥，仅服务端模式）、[Keenable](https://keenable.ai)（`keenable`，可免密钥使用）、[Exa](https://exa.ai)（`exa`）。 |
 
 ### 服务配置与限制
 
-- Tavily、Google PSE、You.com、Serply 和 Keenable 支持在 `NUXT_WEB_SEARCH_API_KEY` 中填写逗号分隔的多个密钥，以轮换使用，例如 `key1,key2,key3`。
+- Tavily、Google PSE、You.com、Serply、Keenable 和 Exa 支持在 `NUXT_WEB_SEARCH_API_KEY` 中填写逗号分隔的多个密钥，以轮换使用，例如 `key1,key2,key3`。
 - Google PSE 需要同时配置 `NUXT_WEB_SEARCH_API_KEY` 和 `NUXT_PUBLIC_GOOGLE_PSE_ID`。
 - 使用自托管的 Firecrawl 时，通过 `NUXT_WEB_SEARCH_API_BASE` 指定接口地址。
 - fastCRW（`crw`）是兼容 Firecrawl 的网页抓取工具，以单个二进制文件分发。默认云端地址为 `https://fastcrw.com/api`。将 fastCRW 密钥（`CRW_API_KEY`）填入 `NUXT_WEB_SEARCH_API_KEY`；自托管时通过 `NUXT_WEB_SEARCH_API_BASE` 指定服务地址。
 - You.com（`youcom`）从 `NUXT_WEB_SEARCH_API_KEY` 读取密钥（可选，支持逗号分隔多密钥轮询）。未设置密钥时使用免密钥端点（每日配额有限）；可在 https://you.com/platform/api-keys 获取密钥。
 - Serply（`serply`）通过 [Serply API](https://serply.io/docs) 返回 Google 网页和新闻结果，密钥从 `NUXT_WEB_SEARCH_API_KEY` 读取（支持逗号分隔多密钥轮询）。时间范围、新闻意图、语言和域名过滤会原生生效；明确的发布日期区间不会。
 - Keenable（`keenable`）从 `NUXT_WEB_SEARCH_API_KEY` 读取密钥（可选，支持逗号分隔多密钥轮询）。未设置密钥时使用公共端点，每个 IP 每小时 1,000 次、每秒 10 次请求（[速率限制](https://docs.keenable.ai/rate-limits)）；在 https://docs.keenable.ai/api-keys 获取密钥可取消每小时上限。搜索会发送查询内容，页面读取会发送来源 URL；免密钥请求会记录查询或 URL、IP 地址和 User-Agent（[说明](https://docs.keenable.ai/authentication#try-it-without-a-key)）。时间范围、明确日期和单个域名会原生生效；新闻意图、多个域名和语言会作为限制提示。客户端模式和服务端模式均可使用，也可替代 Google PSE：Google 已表示现有 Custom Search JSON API 用户需在 2027 年 1 月 1 日前迁移（[说明](https://developers.google.com/custom-search/v1/overview)）。
+- Exa（`exa`）需要 [API 密钥](https://dashboard.exa.ai/api-keys)，在客户端模式的设置中填写，或在服务端模式配置 `NUXT_WEB_SEARCH_API_KEY`。固定使用 `https://api.exa.ai`：搜索返回摘要片段，精读时按需获取页面主要正文。支持新闻、发布日期和多域名筛选；语言筛选会提示不支持。
 - Ollama 默认 API Base 为 `http://localhost:11434/v1`。如果应用运行在 Docker 容器内，`localhost` 指向容器自身；若 Ollama 运行在宿主机或其他容器中，请将 `NUXT_AI_API_BASE` 设置为容器可访问的宿主机地址或 Docker 网络地址。
 - LiteLLM 默认 API Base 为 `http://localhost:4000/v1`。当代理未启用认证时，API 密钥可以留空；如果代理无法通过默认本地地址访问，请设置 `NUXT_AI_API_BASE`。
 - Requesty 默认 API Base 为 `https://router.requesty.ai/v1`，模型 ID 使用 `provider/model` 格式，例如 `openai/gpt-6-luna`。
@@ -196,10 +197,10 @@ Parallel 仅支持服务端模式，包括后续研究。由于浏览器无法�
 
 ### 代理变量（服务端模式）
 
-| 变量名 | 用途 | 默认值 |
-| --- | --- | --- |
-| `NUXT_PROXY_URL` | 可选的出站 HTTP 或 SOCKS 代理地址。 | 未设置 |
-| `NUXT_NO_PROXY` | 配置代理时需要直连的主机或域名，以逗号分隔。 | `localhost,127.0.0.1,::1` |
+| 变量名           | 用途                                         | 默认值                    |
+| ---------------- | -------------------------------------------- | ------------------------- |
+| `NUXT_PROXY_URL` | 可选的出站 HTTP 或 SOCKS 代理地址。          | 未设置                    |
+| `NUXT_NO_PROXY`  | 配置代理时需要直连的主机或域名，以逗号分隔。 | `localhost,127.0.0.1,::1` |
 
 ### API 访问控制
 
@@ -217,8 +218,8 @@ NUXT_NO_PROXY=localhost,127.0.0.1,::1
 ```
 
 - 支持 `http`、`https`、`socks5`、`socks5h`、`socks`。
-- `http(s)` 代理全覆盖：AI 服务商、Google PSE、You.com、Serply、Parallel、Keenable，以及 Tavily、Firecrawl 和 CRW。
-- `socks*` 代理覆盖 AI 服务商、Google PSE、You.com、Serply、Parallel 和 Keenable。Tavily、Firecrawl 和 CRW 通过 Axios 直连。多数代理商同一网关的 `http://` 地址可用相同凭证，要全覆盖请用 `http://`。
+- `http(s)` 代理全覆盖：AI 服务商、Google PSE、You.com、Serply、Parallel、Keenable、Exa，以及 Tavily、Firecrawl 和 CRW。
+- `socks*` 代理覆盖 AI 服务商、Google PSE、You.com、Serply、Parallel、Keenable 和 Exa。Tavily、Firecrawl 和 CRW 通过 Axios 直连。多数代理商同一网关的 `http://` 地址可用相同凭证，要全覆盖请用 `http://`。
 - `NUXT_NO_PROXY` 支持 `*`、精确主机和父域名（`example.com` 同时匹配 `api.example.com`）。默认覆盖回环地址；若本地网关或自托管抓取服务使用其他主机名，可将其加入直连列表。
 - 未设置 `NUXT_PROXY_URL` 时，兼容标准的 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 环境变量。
 - 日志中的代理密码会自动脱敏。

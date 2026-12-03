@@ -6,6 +6,7 @@ import { it } from 'node:test'
 import type { RuntimeConfig } from 'nuxt/schema'
 
 import { createServerWebSearch } from '../server/utils/server-runtime.ts'
+import { getApiKeyPool } from '../server/utils/api-key-pool.ts'
 
 function config(apiKey?: string, provider = 'youcom') {
   return {
@@ -178,6 +179,99 @@ it('rotates configured Keenable keys and does not silently switch to keyless whe
   } finally {
     globalThis.fetch = previous
     process.chdir(previousCwd)
+    rmSync(cacheRoot, { recursive: true, force: true })
+  }
+})
+
+it('requires a configured Exa key for search and source reading', async (t) => {
+  const upstream = t.mock.method(globalThis, 'fetch')
+  const search = createServerWebSearch(config(undefined, 'exa'))
+  await assert.rejects(search('query', {}), /NUXT_WEB_SEARCH_API_KEY environment variable not set/)
+  await assert.rejects(
+    search.readSource!('https://8.8.8.8/', {}),
+    /NUXT_WEB_SEARCH_API_KEY environment variable not set/,
+  )
+  assert.equal(upstream.mock.callCount(), 0)
+})
+
+it('shares Exa key rotation across both endpoints and cools keys only for HTTP 401, 402 and 403', async (t) => {
+  const cacheRoot = mkdtempSync(path.join(tmpdir(), 'exa-keypool-test-'))
+  const previousCwd = process.cwd()
+  const rawKeys = 'test-key-one, test-key-two'
+  const url = 'https://8.8.8.8/'
+  const requests: { path: string; key: string | null }[] = []
+  let failure: number | Error | undefined
+  let pageError = false
+  let finalUrl = url
+  const upstream = t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const endpoint = new URL(String(input))
+    assert.equal(endpoint.origin, 'https://api.exa.ai')
+    requests.push({ path: endpoint.pathname, key: new Headers(init?.headers).get('x-api-key') })
+    if (failure instanceof Error) throw failure
+    if (failure) return new Response(null, { status: failure })
+    if (endpoint.pathname === '/search') return Response.json({ results: [] })
+    if (pageError) {
+      return Response.json({ statuses: [{ status: 'error', error: { httpStatusCode: 403 } }] })
+    }
+    return Response.json({ results: [{ url: finalUrl, text: 'Page' }] })
+  })
+
+  process.chdir(cacheRoot)
+  try {
+    const search = createServerWebSearch({
+      ...config(rawKeys, 'exa'),
+      webSearchApiBase: 'https://ignored.example',
+    })
+    const runSearch = () => search('query', {})
+    const runRead = () => search.readSource!(url, {})
+    await runSearch()
+    assert.equal((await runRead())?.content, 'Page')
+    assert.deepEqual(requests, [
+      { path: '/search', key: 'test-key-one' },
+      { path: '/contents', key: 'test-key-two' },
+    ])
+
+    for (const error of [
+      400,
+      429,
+      503,
+      new TypeError('offline'),
+      new DOMException('timeout', 'TimeoutError'),
+      new DOMException('aborted', 'AbortError'),
+    ]) {
+      failure = error
+      const expected = typeof error === 'number' ? { status: error } : { name: error.name }
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await assert.rejects(runSearch, expected)
+        await assert.rejects(runRead, expected)
+      }
+    }
+    failure = undefined
+    pageError = true
+    for (let attempt = 0; attempt < 10; attempt++) assert.equal(await runRead(), undefined)
+    pageError = false
+    await runSearch()
+    assert.equal((await runRead())?.content, 'Page')
+
+    const beforeGuard = upstream.mock.callCount()
+    await assert.rejects(search.readSource!('https://127.0.0.1/', {}), { name: 'SsrfBlockedError' })
+    assert.equal(upstream.mock.callCount(), beforeGuard)
+    finalUrl = 'https://192.168.1.1/'
+    await assert.rejects(runRead, { name: 'SsrfBlockedError' })
+    assert.equal(upstream.mock.callCount(), beforeGuard + 1)
+
+    for (const status of [401, 402, 403, 401, 403]) {
+      failure = status
+      await assert.rejects(runSearch, { status })
+      await assert.rejects(runRead, { status })
+    }
+    const afterCooldown = upstream.mock.callCount()
+    await assert.rejects(runSearch, /No active Exa API keys available/)
+    await assert.rejects(runRead, /No active Exa API keys available/)
+    assert.equal(upstream.mock.callCount(), afterCooldown)
+  } finally {
+    process.chdir(previousCwd)
+    await getApiKeyPool('exa', rawKeys).flush()
     rmSync(cacheRoot, { recursive: true, force: true })
   }
 })

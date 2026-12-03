@@ -203,5 +203,10 @@ it('only permits proxy name resolution for supported providers and non-bypassed 
     SsrfBlockedError,
   )
   assert.deepEqual((await validate('parallel', 'socks5://proxy.example:1080')).resolvedIps, [])
+  const exaProxy = 'socks5h://proxy.example:1080'
+  assert.deepEqual((await validate('exa', exaProxy)).resolvedIps, [])
+  await assert.rejects(validate('exa', exaProxy, '.example.com'), SsrfBlockedError)
+  await assert.rejects(validate('exa', exaProxy, 'api.exa.ai'), SsrfBlockedError)
+  await assert.rejects(validate('exa', ''), SsrfBlockedError)
   assert.deepEqual((await validate('tavily', 'http://proxy.example:8080')).resolvedIps, [])
 })

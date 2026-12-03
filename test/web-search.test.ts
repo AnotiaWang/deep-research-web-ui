@@ -871,3 +871,188 @@ describe('keenable provider', () => {
     }
   })
 })
+
+describe('exa provider', () => {
+  const url = 'https://example.com/article'
+  const config = {
+    provider: 'exa',
+    apiKey: ' test-key ',
+    apiBase: 'https://ignored.example',
+  } as const
+
+  it('sends a highlights-only search and maps result content in priority order', async () => {
+    const publishedDate = '2026-11-28T12:00:00.000Z'
+    const notices: unknown[] = []
+    const requests: unknown[] = []
+    const results = await searchWeb(
+      {
+        ...config,
+        fetch: async (input, init) => {
+          assert.equal(input, 'https://api.exa.ai/search')
+          assert.equal(init?.method, 'POST')
+          assert.equal(new Headers(init?.headers).get('x-api-key'), 'test-key')
+          requests.push(JSON.parse(String(init?.body)))
+          return Response.json({
+            results: [
+              {
+                url,
+                title: 'Article',
+                publishedDate,
+                highlights: [' First ', ' ', 'Second'],
+                text: 'Unused',
+              },
+              { url: 'https://example.org/post', highlights: [' '], text: ' Fallback ' },
+              { url: 'https://example.org/empty', text: ' ' },
+              { highlights: ['No URL'] },
+            ],
+          })
+        },
+      },
+      'AI product launches',
+      {
+        intent: 'news',
+        startDate: '2026-11-28',
+        endDate: '2026-11-28',
+        timeRange: 'week',
+        includeDomains: ['example.com', 'example.org'],
+        lang: 'ko',
+        onNotice: (limitations) => notices.push(limitations),
+      },
+    )
+    assert.deepEqual(requests, [
+      {
+        query: 'AI product launches',
+        type: 'auto',
+        numResults: 5,
+        contents: { highlights: true },
+        category: 'news',
+        startPublishedDate: '2026-11-28T00:00:00.000Z',
+        endPublishedDate: '2026-11-28T23:59:59.999Z',
+        includeDomains: ['example.com', 'example.org'],
+      },
+    ])
+    assert.deepEqual(notices, [['language']])
+    assert.equal(results.length, 2)
+    assert.deepEqual(results[0], {
+      url,
+      title: 'Article',
+      publishedAt: publishedDate,
+      content: 'First\nSecond',
+      sourceType: 'search-result',
+    })
+    assert.equal(results[1]?.content, 'Fallback')
+    assert.equal(results[1]?.sourceType, 'search-result')
+  })
+
+  it('maps each rolling window and keeps explicit one-sided dates', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-03-01T12:00:00Z') })
+    for (const [timeRange, date] of [
+      ['day', '2026-02-28'],
+      ['week', '2026-02-22'],
+      ['month', '2026-01-30'],
+      ['year', '2025-03-01'],
+    ] as const) {
+      assert.deepEqual(buildSearchFilters('exa', { timeRange }).exa, {
+        startPublishedDate: `${date}T12:00:00.000Z`,
+      })
+    }
+    assert.deepEqual(buildSearchFilters('exa', { endDate: '2024-02-29', timeRange: 'year' }).exa, {
+      endPublishedDate: '2024-02-29T23:59:59.999Z',
+    })
+    assert.deepEqual(buildSearchFilters('exa', { startDate: '2026-01-01' }).exa, {
+      startPublishedDate: '2026-01-01T00:00:00.000Z',
+    })
+    assert.deepEqual(buildSearchFilters('exa', { intent: 'general', includeDomains: [] }).exa, {})
+    assert.deepEqual(buildSearchFilters('exa', {}).limitations, [])
+  })
+
+  it('clamps the requested and returned result counts and rejects invalid dates before fetching', async () => {
+    const counts: number[] = []
+    const searchConfig = {
+      ...config,
+      fetch: async (_input: unknown, init?: RequestInit) => {
+        counts.push(JSON.parse(String(init?.body)).numResults)
+        return Response.json({
+          results: Array.from({ length: 110 }, () => ({ url, text: 'Result' })),
+        })
+      },
+    }
+    for (const [maxResults, count] of [
+      [0, 1],
+      [120, 100],
+      [6.9, 6],
+      [NaN, 5],
+    ]) {
+      assert.equal((await searchWeb(searchConfig, 'query', { maxResults })).length, count)
+    }
+    await assert.rejects(
+      searchWeb(searchConfig, 'query', { startDate: '2026-02-30' }),
+      /Invalid calendar date/,
+    )
+    await assert.rejects(
+      searchWeb(searchConfig, 'query', { startDate: '2026-03-02', endDate: '2026-03-01' }),
+      /must not be after/,
+    )
+    assert.deepEqual(counts, [1, 100, 6, 5])
+  })
+
+  it('reads compact text on demand and skips page errors and empty text', async () => {
+    const finalUrl = 'https://example.com/final'
+    const page = { url: finalUrl, title: 'Page', text: '# Page\n\nBody' }
+    const signal = new AbortController().signal
+    let payload: unknown = { results: [page], statuses: [{ status: 'success' }] }
+    const read = createWebSearch({
+      ...config,
+      fetch: async (input, init) => {
+        assert.equal(input, 'https://api.exa.ai/contents')
+        assert.equal(init?.method, 'POST')
+        assert.equal(new Headers(init?.headers).get('x-api-key'), 'test-key')
+        assert.equal(init?.signal, signal)
+        assert.deepEqual(JSON.parse(String(init?.body)), {
+          urls: [url],
+          text: { verbosity: 'compact' },
+          livecrawlTimeout: 15_000,
+        })
+        return Response.json(payload)
+      },
+    }).readSource!
+    assert.deepEqual(await read(url, { signal }), {
+      url,
+      finalUrl,
+      title: 'Page',
+      content: page.text,
+      sourceType: 'page',
+    })
+    payload = { results: [page], statuses: [{ status: 'error', error: { httpStatusCode: 403 } }] }
+    assert.equal(await read(url, { signal }), undefined)
+    payload = { results: [{ text: ' ' }] }
+    assert.equal(await read(url, { signal }), undefined)
+  })
+
+  it('preserves HTTP error detail and cancels both requests', async (t) => {
+    const fetchError = async () => Response.json({ error: 'Invalid API key' }, { status: 401 })
+    await assert.rejects(searchWeb({ ...config, fetch: fetchError }, 'query'), {
+      message: /HTTP 401: Invalid API key/,
+      status: 401,
+    })
+    const readError = createReadSource({
+      ...config,
+      fetch: async () => new Response('upstream unavailable', { status: 503 }),
+    })!
+    await assert.rejects(readError(url, {}), { message: /HTTP 503$/, status: 503 })
+
+    const pending = t.mock.fn(() => new Promise<Response>(() => {}))
+    const controller = new AbortController()
+    const controllerOptions = { signal: controller.signal }
+    const pendingConfig = { ...config, fetch: pending }
+    const search = searchWeb(pendingConfig, 'query', controllerOptions)
+    const read = createReadSource(pendingConfig)!(url, controllerOptions)
+    controller.abort()
+    await assert.rejects(search, { name: 'AbortError' })
+    await assert.rejects(read, { name: 'AbortError' })
+    await assert.rejects(searchWeb(pendingConfig, 'query', controllerOptions), {
+      name: 'AbortError',
+    })
+    assert.equal(pending.mock.callCount(), 2)
+  })
+})

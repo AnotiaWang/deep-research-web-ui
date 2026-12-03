@@ -1,6 +1,6 @@
 # DeepFolio
 
-**DeepFolio** *(formerly Deep Research Web UI)* — **Open-source Deep Research Workbench**. Ask a question, steer the investigation as evidence comes in, and get a cited report you can inspect and revise.
+**DeepFolio** _(formerly Deep Research Web UI)_ — **Open-source Deep Research Workbench**. Ask a question, steer the investigation as evidence comes in, and get a cited report you can inspect and revise.
 
 **English** · [中文](README_zh.md)
 
@@ -99,17 +99,18 @@ For a backend-free deployment, run `pnpm generate` and publish `.output/public`.
 | Type | Supported providers |
 | --- | --- |
 | AI | OpenAI-compatible endpoints (`openai-compatible`), including [ApiSmart](https://www.apismart.ai) via a custom API base; SiliconFlow (`siliconflow`), 302.AI (`302-ai`), DeepSeek (`deepseek`), OpenRouter (`openrouter`), Requesty (`requesty`), Ollama (`ollama`), and LiteLLM (`litellm`). |
-| Web search | Tavily (`tavily`, 1,000 free credits/month), [Firecrawl](https://firecrawl.dev) (`firecrawl`, cloud or self-hosted), fastCRW (`crw`, cloud or self-hosted), Google PSE (`google-pse`), You.com (`youcom`, optional key), [Serply](https://serply.io) (`serply`), Parallel (`parallel`, free and keyless, Server Mode only), and [Keenable](https://keenable.ai) (`keenable`, keyless or keyed). |
+| Web search | Tavily (`tavily`, 1,000 free credits/month), [Firecrawl](https://firecrawl.dev) (`firecrawl`, cloud or self-hosted), fastCRW (`crw`, cloud or self-hosted), Google PSE (`google-pse`), You.com (`youcom`, optional key), [Serply](https://serply.io) (`serply`), Parallel (`parallel`, free and keyless, Server Mode only), [Keenable](https://keenable.ai) (`keenable`, keyless or keyed), and [Exa](https://exa.ai) (`exa`). |
 
 ### Provider setup and limits
 
-- `NUXT_WEB_SEARCH_API_KEY` accepts comma-separated keys for rotation with Tavily, Google PSE, You.com, Serply, and Keenable, for example `key1,key2,key3`.
+- `NUXT_WEB_SEARCH_API_KEY` accepts comma-separated keys for rotation with Tavily, Google PSE, You.com, Serply, Keenable, and Exa, for example `key1,key2,key3`.
 - Google PSE requires both `NUXT_WEB_SEARCH_API_KEY` and `NUXT_PUBLIC_GOOGLE_PSE_ID`.
 - To use a self-hosted Firecrawl instance, set `NUXT_WEB_SEARCH_API_BASE`.
 - fastCRW (`crw`) is a Firecrawl-compatible scraper distributed as a single binary. Its cloud endpoint defaults to `https://fastcrw.com/api`. Put the fastCRW key (`CRW_API_KEY`) in `NUXT_WEB_SEARCH_API_KEY`; set `NUXT_WEB_SEARCH_API_BASE` for a self-hosted instance.
 - You.com (`youcom`) reads its key from `NUXT_WEB_SEARCH_API_KEY` (optional, comma-separated keys supported for rotation). Without a key it uses the keyless endpoint with a limited daily quota; get a key at https://you.com/platform/api-keys.
 - Serply (`serply`) returns Google web and news results through the [Serply API](https://serply.io/docs) and reads its key from `NUXT_WEB_SEARCH_API_KEY` (comma-separated keys supported for rotation). Time range, news intent, language and domain filters are applied natively; explicit publication-date windows are not.
 - Keenable (`keenable`) reads its key from `NUXT_WEB_SEARCH_API_KEY` (optional, comma-separated keys supported for rotation). Without a key it uses the public endpoints, which allow 1,000 requests per hour and 10 per second per IP ([rate limits](https://docs.keenable.ai/rate-limits)); a key from https://docs.keenable.ai/api-keys removes the hourly cap. Searches send the query, and page reading sends the source URL; keyless requests are logged with the query or URL, IP address and user agent ([details](https://docs.keenable.ai/authentication#try-it-without-a-key)). Time range, explicit dates and a single domain are applied natively; news intent, several domains and language are reported as limitations. It works in Client Mode and Server Mode, and can stand in for Google PSE, whose Custom Search JSON API Google is closing to existing customers on January 1, 2027 ([overview](https://developers.google.com/custom-search/v1/overview)).
+- Exa (`exa`) requires an [API key](https://dashboard.exa.ai/api-keys) in Client Mode settings or `NUXT_WEB_SEARCH_API_KEY` in Server Mode. It uses the fixed endpoint `https://api.exa.ai`: search returns highlights and source reading retrieves compact page text on demand. News, publication dates and multiple domains are supported; language filtering is reported as unsupported.
 - Ollama uses `http://localhost:11434/v1` as the default API base. When running the app inside Docker, `localhost` refers to the container itself, so set `NUXT_AI_API_BASE` to a reachable host or Docker network address if Ollama runs outside the container.
 - LiteLLM uses `http://localhost:4000/v1` as the default API base. Its API key is optional when the proxy does not require authentication; set `NUXT_AI_API_BASE` when the proxy is not reachable at the default local address.
 - Requesty uses `https://router.requesty.ai/v1` as the default API base and expects model IDs in `provider/model` format, such as `openai/gpt-6-luna`.
@@ -217,8 +218,8 @@ NUXT_NO_PROXY=localhost,127.0.0.1,::1
 ```
 
 - Supported schemes: `http`, `https`, `socks5`, `socks5h`, `socks`.
-- `http(s)` proxies cover everything: AI providers, Google PSE, you.com, Serply, Parallel, Keenable, Tavily, Firecrawl, and CRW.
-- `socks*` proxies cover AI providers, Google PSE, you.com, Serply, Parallel and Keenable. Tavily, Firecrawl, and CRW use Axios and connect directly with a SOCKS proxy configured. Use the `http://` endpoint of the same proxy (same credentials on most providers) for full coverage.
+- `http(s)` proxies cover everything: AI providers, Google PSE, You.com, Serply, Parallel, Keenable, Exa, Tavily, Firecrawl, and CRW.
+- `socks*` proxies cover AI providers, Google PSE, You.com, Serply, Parallel, Keenable, and Exa. Tavily, Firecrawl, and CRW use Axios and connect directly with a SOCKS proxy configured. Use the `http://` endpoint of the same proxy (same credentials on most providers) for full coverage.
 - `NUXT_NO_PROXY` accepts `*`, exact hosts, and parent domains (`example.com` also matches `api.example.com`). The default covers loopback addresses; add other local gateways or self-hosted scrapers to bypass the proxy for those hosts.
 - Standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` env vars are honored as fallback when `NUXT_PROXY_URL` is unset.
 - Proxy credentials are redacted in logs.

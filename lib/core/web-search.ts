@@ -1,4 +1,5 @@
 import { type ReadSourceFunction } from '~~/lib/core/read-source'
+import { buildExaFilters, createExaReadSource, searchWithExa } from '~~/lib/core/exa-search'
 import { requestFirecrawl } from '~~/lib/core/firecrawl-request'
 import {
   buildKeenableFilters,
@@ -47,7 +48,7 @@ export type WebSearchConfig = {
   tavilySearchTopic?: 'general' | 'news' | 'finance'
   /**
    * Custom fetch implementation (server-only). Used to route Google PSE /
-   * you.com / Serply / Keenable requests through an outbound proxy. The Axios
+   * You.com / Serply / Keenable / Exa requests through an outbound proxy. The Axios
    * paths for Tavily and Firecrawl use `HTTP(S)_PROXY` instead. Never set in the browser.
    */
   fetch?: typeof fetch
@@ -179,6 +180,10 @@ export function buildSearchFilters(provider: ConfigWebSearchProvider, options: W
   if (provider === 'keenable') {
     const { keenable, limitations } = buildKeenableFilters(options)
     return { google: {}, firecrawl: {}, tavily: {}, keenable, limitations }
+  }
+  if (provider === 'exa') {
+    const { exa, limitations } = buildExaFilters(options)
+    return { google: {}, firecrawl: {}, tavily: {}, exa, limitations }
   }
   if (provider === 'youcom' || provider === 'parallel')
     return {
@@ -550,6 +555,8 @@ export async function searchWeb(
       return searchWithSerply(config, query, options)
     case 'keenable':
       return searchWithKeenable(config, query, options)
+    case 'exa':
+      return searchWithExa(config, query, options)
     case 'tavily':
     default:
       return searchWithTavily(config, query, options)
@@ -595,6 +602,7 @@ export function createReadSource(config: WebSearchConfig): ReadSourceFunction | 
       return { url, finalUrl: result.url, content: result.raw_content, sourceType: 'page' }
     }
   if (config.provider === 'keenable') return createKeenableReadSource(config)
+  if (config.provider === 'exa') return createExaReadSource(config)
   if (config.provider === 'firecrawl')
     return async (url, { signal }) => {
       if (!url.trim()) throw new Error('URL cannot be empty')

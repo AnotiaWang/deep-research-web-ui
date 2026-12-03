@@ -288,6 +288,7 @@ export const agentTurnRequestSchema = z.strictObject({
       'parallel',
       'serply',
       'keenable',
+      'exa',
     ] as const satisfies readonly ConfigWebSearchProvider[])
     .optional(),
   mode: z.enum(['auto', 'tools', 'json']).default('auto'),

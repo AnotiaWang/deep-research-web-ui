@@ -9,7 +9,15 @@ export type ConfigAiProvider =
   | 'litellm'
 
 export type ConfigWebSearchProvider =
-  'tavily' | 'firecrawl' | 'crw' | 'google-pse' | 'youcom' | 'parallel' | 'serply' | 'keenable'
+  | 'tavily'
+  | 'firecrawl'
+  | 'crw'
+  | 'google-pse'
+  | 'youcom'
+  | 'parallel'
+  | 'serply'
+  | 'keenable'
+  | 'exa'
 
 export type AiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 

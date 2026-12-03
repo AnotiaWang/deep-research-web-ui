@@ -163,6 +163,13 @@
       _help: t('settings.webSearch.providers.keenable.help'),
       link: 'https://docs.keenable.ai/api-keys',
     },
+    {
+      label: 'Exa',
+      value: 'exa',
+      help: 'settings.webSearch.providers.exa.help',
+      _help: t('settings.webSearch.providers.exa.help'),
+      link: 'https://dashboard.exa.ai/api-keys',
+    },
   ])
   const tavilySearchTopicOptions = ['general', 'news', 'finance']
   const selectedAiProvider = computed(() =>
@@ -455,8 +462,9 @@
               <UFormField
                 :label="$t('settings.webSearch.apiKey')"
                 :required="
-                  !config.webSearch.apiBase &&
-                  !['youcom', 'parallel', 'keenable'].includes(config.webSearch.provider)
+                  config.webSearch.provider === 'exa' ||
+                  (!config.webSearch.apiBase &&
+                    !['youcom', 'parallel', 'keenable'].includes(config.webSearch.provider))
                 "
               >
                 <PasswordInput

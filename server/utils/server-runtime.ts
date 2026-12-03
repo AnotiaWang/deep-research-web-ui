@@ -1,4 +1,5 @@
 import type { RuntimeConfig } from 'nuxt/schema'
+import { EXA_API_BASE, isExaKeyError } from '~~/lib/core/exa-search'
 import { KEENABLE_API_BASE } from '~~/lib/core/keenable-search'
 import {
   createRequestLimiter,
@@ -129,7 +130,15 @@ const pooledProviders = {
   youcom: 'You.com',
   serply: 'Serply',
   keenable: 'Keenable',
+  exa: 'Exa',
 } as const
+
+const fixedReadEndpoints: Partial<Record<ConfigWebSearchProvider, string>> = {
+  tavily: TAVILY_API_BASE,
+  keenable: KEENABLE_API_BASE,
+  parallel: PARALLEL_SEARCH_ENDPOINT,
+  exa: EXA_API_BASE,
+}
 
 function createStandardWebSearch(config: WebSearchConfig): WebSearchFunction {
   const { provider, apiKey, googlePseId } = config
@@ -146,10 +155,14 @@ function createStandardWebSearch(config: WebSearchConfig): WebSearchFunction {
       : 'tavily'
     return getApiKeyPool(pooled, apiKey).withKey(
       (key) => searchWeb({ ...config, provider: pooled, apiKey: key }, query, options),
-      { label: pooledProviders[pooled], signal: options.signal },
+      {
+        label: pooledProviders[pooled],
+        signal: options.signal,
+        isKeyError: pooled === 'exa' ? isExaKeyError : undefined,
+      },
     )
   }
-  if (provider === 'tavily' || (provider === 'keenable' && !keyless)) {
+  if (provider === 'tavily' || provider === 'exa' || (provider === 'keenable' && !keyless)) {
     search.readSource = (url, options) =>
       getApiKeyPool(provider, apiKey).withKey(
         (key) => createReadSource({ ...config, apiKey: key })!(url, options),
@@ -157,11 +170,17 @@ function createStandardWebSearch(config: WebSearchConfig): WebSearchFunction {
           label: pooledProviders[provider],
           signal: options.signal,
           // Page-level failures must not cool down an otherwise valid API key.
-          isKeyError: (error) => {
-            const httpError = error as { status?: number; response?: { status?: number } } | null
-            const status = httpError?.response?.status ?? httpError?.status
-            return status === 401 || status === 403
-          },
+          isKeyError:
+            provider === 'exa'
+              ? isExaKeyError
+              : (error) => {
+                  const httpError = error as {
+                    status?: number
+                    response?: { status?: number }
+                  } | null
+                  const status = httpError?.response?.status ?? httpError?.status
+                  return status === 401 || status === 403
+                },
         },
       )
   } else {
@@ -194,13 +213,8 @@ export function createServerWebSearch(runtimeConfig: RuntimeConfig) {
   )
   const axiosRead = provider === 'tavily' || provider === 'firecrawl'
   const endpoint =
-    provider === 'tavily'
-      ? TAVILY_API_BASE
-      : provider === 'keenable'
-        ? KEENABLE_API_BASE
-        : provider === 'parallel'
-          ? PARALLEL_SEARCH_ENDPOINT
-          : resolveWebSearchApiBase(provider, runtimeConfig.webSearchApiBase)
+    fixedReadEndpoints[provider] ??
+    resolveWebSearchApiBase(provider, runtimeConfig.webSearchApiBase)
   const endpointHostname = endpoint && URL.parse(endpoint)?.hostname
   const resolvedProxy = proxyFetch && raw.readSource ? resolveProxyConfig(proxyEnv) : null
   const readProxy =

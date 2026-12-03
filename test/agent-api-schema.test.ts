@@ -103,6 +103,13 @@ it('accepts structured Milestone 1 context and worker payloads without transport
     assert.deepEqual(agentToolRequestSchema.parse(request), request)
 })
 
+it('accepts Exa as the Agent turn search provider', () => {
+  assert.equal(
+    agentTurnRequestSchema.parse({ ...turn, searchProvider: 'exa' }).searchProvider,
+    'exa',
+  )
+})
+
 it('keeps Lead, Evidence Worker and Report Writer languages aligned through the strict server wire', async () => {
   for (const [fallbackLocale, query, language, languageName, title, searchLanguage] of [
     ['en', '请分析新能源行业的最新发展。', 'zh', '中文', '新能源行业分析'],
