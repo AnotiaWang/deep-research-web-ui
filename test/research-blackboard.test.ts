@@ -218,6 +218,174 @@ describe('rounds and search budget', () => {
   })
 })
 
+describe('source candidates', () => {
+  const docs = 'https://example.com/docs'
+  const release = 'https://example.com/release'
+  const guide = 'https://example.com/guide'
+  const report = 'https://example.com/report'
+  const invalid = ['garbage', 'file:///tmp/report', 'https://user:pass@example.com/']
+
+  it('deduplicates readable URLs and fills missing metadata while preserving the first source node', () => {
+    const board = makeBlackboard()
+    board.recordDiscoveredSources('0-0', [
+      { url: 'https://EXAMPLE.com:443/docs#intro', title: 'Documentation' },
+      { url: release, sourceType: 'page' },
+      { url: guide + '?version=1' },
+      ...invalid.map((url) => ({ url })),
+    ])
+    board.recordDiscoveredSources('0-1', [
+      {
+        url: docs,
+        title: 'Duplicate title',
+        publishedAt: '2026-12-01',
+        sourceType: 'search-result',
+      },
+      { url: docs, publishedAt: '2026-12-02' },
+      { url: release + '#details', sourceType: 'search-result' },
+      { url: guide + '?version=2' },
+    ])
+
+    assert.equal(board.isDiscoveredUrl(docs + '#faq'), true)
+    assert.equal(board.isDiscoveredUrl(release), true)
+    assert.ok(invalid.every((url) => !board.isDiscoveredUrl(url)))
+    assert.equal(board.isDiscoveredUrl(guide), false)
+    assert.deepEqual(board.getUnreadSourceCandidates(1), [
+      {
+        url: docs,
+        title: 'Documentation',
+        publishedAt: '2026-12-01',
+        sourceNodeId: '0-0',
+        read: false,
+      },
+    ])
+    assert.deepEqual(
+      board.getUnreadSourceCandidates().map(({ url }) => url),
+      [docs, guide + '?version=1', guide + '?version=2'],
+    )
+    assert.deepEqual(board.getUnreadSourceCandidates(0), [])
+  })
+
+  it('marks known URLs as read explicitly and when they are later discovered as pages', () => {
+    const board = makeBlackboard()
+    board.markSourceRead(report)
+    assert.equal(board.isDiscoveredUrl(report), false)
+
+    board.recordDiscoveredSources('0-0', [{ url: docs }, { url: release }, { url: guide }])
+    board.markSourceRead(docs + '#intro')
+    board.recordDiscoveredSources('0-1', [
+      { url: docs, sourceType: 'search-result' },
+      { url: release + '#details', sourceType: 'page' },
+      { url: guide, title: 'Guide' },
+    ])
+    assert.equal(board.isDiscoveredUrl(docs), true)
+    assert.equal(board.isDiscoveredUrl(release), true)
+    assert.deepEqual(
+      board.getUnreadSourceCandidates().map(({ url, title }) => ({ url, title })),
+      [{ url: guide, title: 'Guide' }],
+    )
+  })
+
+  it('rejects unknown, unreadable and read URLs, with normalized deduplication across a batch', () => {
+    const board = makeBlackboard()
+    board.recordDiscoveredSources('0-0', [
+      { url: docs + '#intro' },
+      { url: release },
+      { url: guide, sourceType: 'page' },
+    ])
+    board.recordDiscoveredSources('0-1', [{ url: report }])
+    const rejected = ['https://plausible.example/unknown', guide, ...invalid]
+    const tasks = board.planReadTasks(
+      [
+        { urls: rejected, researchGoal: 'Skip this candidate' },
+        {
+          urls: [...rejected, docs + '#details', docs, release, report],
+          researchGoal: '  Confirm\n launch timing  ',
+        },
+        { urls: [docs, release + '#later', report], researchGoal: ' ' },
+      ],
+      { maxCount: 3, remainingReads: 4 },
+    )
+    assert.deepEqual(tasks, [
+      {
+        action: 'read',
+        urls: [docs, release],
+        researchGoal: '  Confirm\n launch timing  ',
+        query: 'Confirm launch timing',
+        nodeId: '0-0',
+        parentNodeId: '0',
+      },
+      {
+        action: 'read',
+        urls: [report],
+        researchGoal: ' ',
+        query: 'example.com',
+        nodeId: '0-1',
+        parentNodeId: '0',
+      },
+    ])
+  })
+
+  it('caps URLs per task and across the batch and keeps long labels concise', () => {
+    const board = makeBlackboard()
+    board.recordDiscoveredSources(
+      '0-0',
+      [docs, release, guide, report].map((url) => ({ url })),
+    )
+    const longGoal = 'Gather supporting evidence. '.repeat(6)
+    const candidates = [
+      { urls: [docs, release], researchGoal: longGoal },
+      { urls: [guide, report], researchGoal: 'Details' },
+      { urls: [report], researchGoal: 'Report' },
+    ]
+
+    assert.deepEqual(board.planReadTasks(candidates, { maxCount: 3, remainingReads: 0 }), [])
+    const tasks = board.planReadTasks(candidates, { maxCount: 3, remainingReads: 3 })
+    assert.deepEqual(
+      tasks.map(({ urls }) => urls),
+      [[docs, release], [guide]],
+    )
+    assert.ok(tasks[0]?.query.endsWith('…') && tasks[0].query.length <= 80)
+    assert.deepEqual(
+      board
+        .planReadTasks(candidates, { maxCount: 1, remainingReads: 4, maxUrlsPerTask: 1 })
+        .map(({ urls }) => urls),
+      [[docs]],
+    )
+  })
+
+  it('allocates child IDs and shares pending slots with search plans', () => {
+    const board = makeBlackboard({ anchorNodeId: '0-2', maxSearches: 3 })
+    board.registerExistingNode('0-2-0')
+    const [search] = board.planTasks([searchPlan('Search first')], 1)
+    assert.equal(search?.nodeId, '0-2-1')
+    board.recordDiscoveredSources(
+      '0-2-0',
+      [docs, release, guide].map((url) => ({ url })),
+    )
+    const candidates = [
+      { urls: [docs], researchGoal: 'Documentation', parentNodeId: '0-2-0' },
+      { urls: [release], researchGoal: 'Release', parentNodeId: '0-3' },
+      { urls: [guide], researchGoal: 'Guide' },
+    ]
+
+    const tasks = board.planReadTasks(candidates, { maxCount: 4, remainingReads: 5 })
+    assert.deepEqual(
+      tasks.map(({ nodeId, parentNodeId }) => [nodeId, parentNodeId]),
+      [
+        ['0-2-0-0', '0-2-0'],
+        ['0-2-2', '0-2'],
+      ],
+    )
+    assert.equal(board.remainingSearches(), 3)
+    assert.deepEqual(board.planReadTasks(candidates, { maxCount: 4, remainingReads: 5 }), [])
+    assert.deepEqual(board.planTasks([searchPlan('Another search')], 1), [])
+    assert.ok(tasks[0])
+    board.recordTaskOutcome({ ...tasks[0], status: 'verified' })
+    assert.equal(board.remainingSearches(), 2)
+    assert.deepEqual(board.planTasks([searchPlan('Another search')], 1), [])
+  })
+})
+
 describe('node allocation', () => {
   it('validates parents and allocates independent child sequences', () => {
     const board = makeBlackboard()

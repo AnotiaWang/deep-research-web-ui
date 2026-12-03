@@ -2,23 +2,38 @@ import { countTokens, promptTokenBudget } from '~~/lib/ai/providers'
 
 const omitted = '\n[... source text omitted ...]\n'
 
+function queryTerms(query: string): string[] {
+  const lower = query.toLowerCase()
+  return typeof Intl.Segmenter === 'function'
+    ? [...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(lower)]
+        .filter((part) => part.isWordLike && part.segment.length > 1)
+        .map((part) => part.segment)
+    : (lower.match(/[\p{L}\p{N}]{2,}/gu) ?? [])
+}
+
 /** Select original passages, never generated summaries, within one shared prompt budget. */
-export function selectSourcePassages(content: string, query: string, budget: number): string {
+export function selectSourcePassages(
+  content: string,
+  query: string,
+  budget: number,
+  focusQuery?: string,
+): string {
   if (budget <= 0) return ''
   if (countTokens(content) <= budget) return content
-  const words =
-    typeof Intl.Segmenter === 'function'
-      ? [...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(query.toLowerCase())]
-          .filter((part) => part.isWordLike && part.segment.length > 1)
-          .map((part) => part.segment)
-      : (query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])
-  const terms = [...new Set(words)]
+  const terms = new Map(queryTerms(query).map((term) => [term, 1]))
+  if (focusQuery) {
+    for (const term of queryTerms(focusQuery)) terms.set(term, 2)
+  }
   // Bounded passages also handle a page with no paragraph breaks.
-  const passages = [...content.matchAll(/[^\n]{1,1200}(?:\n|$)?/g)].map((match, index) => ({
-    text: match[0],
-    index,
-    score: terms.reduce((score, term) => score + Number(match[0].toLowerCase().includes(term)), 0),
-  }))
+  const passages = [...content.matchAll(/[^\n]{1,1200}(?:\n|$)?/g)].map((match, index) => {
+    const text = match[0]!
+    const lower = text.toLowerCase()
+    let score = 0
+    for (const [term, weight] of terms) {
+      if (lower.includes(term)) score += weight
+    }
+    return { text, index, score }
+  })
   const selected: typeof passages = []
   let remaining = budget - countTokens(omitted) * 2
   for (const passage of passages.sort((a, b) => b.score - a.score || a.index - b.index)) {
@@ -52,6 +67,7 @@ export function selectSourcePassages(content: string, query: string, budget: num
 export function buildSourcePrompt(options: {
   contents: string[]
   query: string
+  focusQuery?: string
   contextSize?: number
   /** Configured output cap; reserved exactly when set */
   maxOutputTokens?: number
@@ -66,7 +82,9 @@ export function buildSourcePrompt(options: {
   let prompt = ''
   do {
     prompt = options.render(
-      options.contents.map((content) => selectSourcePassages(content, options.query, perSource)),
+      options.contents.map((content) =>
+        selectSourcePassages(content, options.query, perSource, options.focusQuery),
+      ),
     )
     if (countTokens(prompt) <= limit) return prompt
     perSource = Math.floor(perSource * 0.8)
