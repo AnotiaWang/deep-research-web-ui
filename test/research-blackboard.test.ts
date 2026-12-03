@@ -488,6 +488,39 @@ describe('learnings and task outcomes', () => {
     ])
   })
 
+  it('keeps page evidence when a later snippet repeats the finding', () => {
+    const snippet: ResearchLearning = {
+      ...original,
+      evidence: {
+        excerpt: '24-hour prompt cache',
+        sourceType: 'search-result',
+        retrievedAt: '2026-06-30',
+      },
+    }
+    const board = makeBlackboard({ initialLearnings: [snippet] })
+    const [read, search] = board.planTasks(
+      [searchPlan('Read documentation'), searchPlan('Check cache')],
+      2,
+    )
+    assert.ok(read && search)
+
+    board.recordTaskOutcome({ ...read, status: 'verified', learnings: [{ ...original, evidence }] })
+    assert.deepEqual(board.getFinalLearnings(), [{ ...original, evidence }])
+
+    const laterSnippet = {
+      excerpt: 'Prompts are cached for 24 hours. Caching is opt-in.',
+      sourceType: 'search-result' as const,
+      retrievedAt: '2026-07-02',
+    }
+    const newFinding = { ...original, learning: 'Caching is opt-in', evidence: laterSnippet }
+    board.recordTaskOutcome({
+      ...search,
+      status: 'verified',
+      learnings: [{ ...original, evidence: laterSnippet }, newFinding],
+    })
+    assert.deepEqual(board.getFinalLearnings(), [{ ...original, evidence }, newFinding])
+  })
+
   it('records all statuses and only aggregates verified findings', () => {
     const board = makeBlackboard()
     const [verified, noEvidence, failed] = board.planTasks(
