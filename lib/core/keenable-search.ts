@@ -63,13 +63,6 @@ async function errorMessage(response: Response) {
   return message
 }
 
-/** The day after a YYYY-MM-DD date, so `endDate` stays inclusive. */
-function nextDay(date: string) {
-  const value = new Date(`${date}T00:00:00Z`)
-  value.setUTCDate(value.getUTCDate() + 1)
-  return value.toISOString().slice(0, 10)
-}
-
 /** Native site and publish-date filters; news intent, several domains and language are not mapped. */
 export function buildKeenableFilters(options: WebSearchOptions): {
   keenable: KeenableFilters
@@ -80,7 +73,8 @@ export function buildKeenableFilters(options: WebSearchOptions): {
   if (options.intent === 'news') limitations.push('news')
   if (options.startDate || options.endDate) {
     if (options.startDate) keenable.published_after = options.startDate
-    if (options.endDate) keenable.published_before = nextDay(options.endDate)
+    // Keenable interprets a date-only upper bound as the end of that day in UTC.
+    if (options.endDate) keenable.published_before = options.endDate
   } else if (options.timeRange) {
     keenable.published_after = { day: '1d', week: '7d', month: '1mo', year: '1y' }[
       options.timeRange
@@ -170,7 +164,12 @@ export function createKeenableReadSource(config: WebSearchConfig): ReadSourceFun
       throw httpError(`Keenable fetch failed: ${await errorMessage(response)}`, response.status)
     }
     const body = (await response.json()) as {
-      results?: { url?: string; title?: string; content?: string; error?: { message?: string; error?: string } }[]
+      results?: {
+        url?: string
+        title?: string
+        content?: string
+        error?: { message?: string; error?: string }
+      }[]
     }
     const data = body.results?.[0]
     if (data?.error) {

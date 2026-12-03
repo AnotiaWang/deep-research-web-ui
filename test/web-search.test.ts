@@ -574,10 +574,10 @@ describe('keenable provider', () => {
       endDate: '2024-02-29',
       includeDomains: ['a.example', 'b.example'],
     })
-    // endDate stays inclusive: published_before is the following day.
+    // An inclusive end date stays on the requested calendar day.
     assert.deepEqual(dated.keenable, {
       published_after: '2024-01-01',
-      published_before: '2024-03-01',
+      published_before: '2024-02-29',
     })
     assert.deepEqual(dated.limitations, ['domains'])
     assert.deepEqual(buildSearchFilters('keenable', {}).limitations, [])
