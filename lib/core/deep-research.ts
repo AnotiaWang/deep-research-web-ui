@@ -231,11 +231,8 @@ export async function deepResearch({
             sourceUrls: task.action === 'read' ? task.urls : readUrls,
             recordSources: (results) => discoveredSources.push(...results),
             isSourceCovered: blackboard.isSourceCovered,
+            recordExtractedSources: blackboard.recordExtractedSources,
           })
-          blackboard.recordExtractedExcerpts(
-            outcome.learnings,
-            outcome.plan?.researchGoal ?? task.researchGoal ?? rootQuery,
-          )
           return { outcome, discoveredSources }
         }),
       ),
@@ -572,12 +569,14 @@ async function executeResearchNode(
     sourceUrls = [],
     recordSources,
     isSourceCovered,
+    recordExtractedSources,
   }: {
     searchConstraints?: SearchConstraints
     numFollowUpQuestions: number
     sourceUrls?: string[]
     recordSources: (sources: WebSearchResult[]) => void
-    isSourceCovered: (source: WebSearchResult, researchGoal: string) => boolean
+    isSourceCovered: (source: WebSearchResult) => boolean
+    recordExtractedSources: (sources: WebSearchResult[], findings: ResearchLearning[]) => void
   },
 ): Promise<ResearchNodeOutcome> {
   const { nodeId } = task
@@ -657,8 +656,7 @@ async function executeResearchNode(
       reader.remember(results)
       const fetchedCount = results.length
       if (!targetedRead && !sourceUrls.length) {
-        const { researchGoal } = plan
-        results = results.filter((source) => !isSourceCovered(source, researchGoal))
+        results = results.filter((source) => !isSourceCovered(source))
       }
       progress({
         type: 'search_complete',
@@ -737,6 +735,7 @@ async function executeResearchNode(
           extractionRetried,
         )
         assessment = checked.assessment
+        recordExtractedSources(results, checked.learnings)
         nodeLearnings = deduplicateLearnings([...nodeLearnings, ...checked.learnings])
         searchResult = { ...validated, learnings: nodeLearnings }
         if (reader.available && !readAttempted && validated.readRequests?.length) {

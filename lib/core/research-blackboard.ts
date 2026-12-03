@@ -87,7 +87,7 @@ export function createResearchBlackboard({
   const validNodeIds = new Set([anchorNodeId])
   const childCounters = new Map<string, number>()
   const seenSearches = new Set<string>()
-  const extractedExcerpts = new Set<string>()
+  const extractedSources = new Map<string, Set<string>>()
   const pendingNodeIds = new Set<string>()
   const discoveredSources = new Map<string, BlackboardSourceCandidate>()
   let learnings: BlackboardLearning[] = deduplicateLearnings(initialLearnings).map((learning) => ({
@@ -125,24 +125,31 @@ export function createResearchBlackboard({
     seenSearches.add(searchPlanKey(plan))
   }
 
-  function recordExtractedExcerpts(findings: ResearchLearning[], researchGoal: string): void {
+  function recordExtractedSources(sources: WebSearchResult[], findings: ResearchLearning[]): void {
     for (const { url, evidence } of findings) {
-      const normalizedUrl = normalizeReadableUrl(url)
-      if (normalizedUrl && evidence) {
-        extractedExcerpts.add(JSON.stringify([normalizedUrl, researchGoal, evidence.excerpt]))
+      const key = normalizeReadableUrl(url)
+      if (!key || !evidence) continue
+      // Match the verified excerpt back to the version that yielded it. A snippet and a full
+      // page can share a URL, and later searches can surface new content at that same URL.
+      for (const source of sources) {
+        if (source.url !== url || (source.sourceType ?? 'search-result') !== evidence.sourceType) {
+          continue
+        }
+        const content = source.content.trim().replace(/\s+/g, ' ')
+        if (!content.includes(evidence.excerpt)) continue
+        const versions = extractedSources.get(key) ?? new Set<string>()
+        versions.add(content)
+        extractedSources.set(key, versions)
+        break
       }
     }
   }
 
-  function isSourceCovered(
-    { url, content }: Pick<WebSearchResult, 'url' | 'content'>,
-    researchGoal: string,
-  ): boolean {
-    const normalizedUrl = normalizeReadableUrl(url)
-    if (!normalizedUrl) return false
-    // Skip only when the entire retrieved text is already verified for this goal.
-    const excerpt = content.trim().replace(/\s+/g, ' ')
-    return extractedExcerpts.has(JSON.stringify([normalizedUrl, researchGoal, excerpt]))
+  function isSourceCovered({ url, content }: Pick<WebSearchResult, 'url' | 'content'>): boolean {
+    const key = normalizeReadableUrl(url)
+    return (
+      key !== undefined && !!extractedSources.get(key)?.has(content.trim().replace(/\s+/g, ' '))
+    )
   }
 
   function remainingSearches(): number {
@@ -357,7 +364,7 @@ export function createResearchBlackboard({
     allocateChildNodeId,
     registerExistingNode,
     recordAttemptedSearch,
-    recordExtractedExcerpts,
+    recordExtractedSources,
     isSourceCovered,
     recordDiscoveredSources,
     markSourceRead,

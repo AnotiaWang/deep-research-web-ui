@@ -131,8 +131,10 @@ async function run(options: Partial<Parameters<typeof deepResearch>[0]> = {}) {
   return { steps, learnings }
 }
 
-it('skips covered excerpts and verifies new text from the same normalized URL', async () => {
-  const scheduleAlias = { ...schedule, url: 'https://CITY.example:443/schedule#opening' }
+it('skips already-extracted content across goals and verifies new text from the same URL', async () => {
+  // Evidence usually covers an excerpt of a document. Repeated full text should still be skipped.
+  const fullSchedule = { ...schedule, content: `Project background. ${schedule.content}` }
+  const scheduleAlias = { ...fullSchedule, url: 'https://CITY.example:443/schedule#opening' }
   const updatedSchedule = {
     ...scheduleAlias,
     content: 'The updated schedule advances the rail opening by one week.',
@@ -142,7 +144,10 @@ it('skips covered excerpts and verifies new text from the same normalized URL', 
   const calls = mockModel((options) => {
     const prompt = lastPrompt(options)
     if (prompt.includes('"round":1')) {
-      return { decision: 'continue', nextTasks: [plannedSearch] }
+      return {
+        decision: 'continue',
+        nextTasks: [{ ...plannedSearch, researchGoal: 'Find the revised opening date' }],
+      }
     }
     if (prompt.includes('"round":2')) {
       return { decision: 'continue', nextTasks: [{ ...plannedSearch, query: repeatedQuery }] }
@@ -165,7 +170,7 @@ it('skips covered excerpts and verifies new text from the same normalized URL', 
     orchestratorMode: 'json',
     webSearchFunction: async (query) => {
       searches.push(query)
-      if (query === scheduleQuery) return [schedule, timetable]
+      if (query === scheduleQuery) return [fullSchedule, timetable]
       if (query === followUpQuery) return [scheduleAlias, updatedSchedule, timetable]
       assert.equal(query, repeatedQuery)
       return [scheduleAlias, updatedSchedule, timetable]
