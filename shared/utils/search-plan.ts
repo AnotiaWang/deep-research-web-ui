@@ -1,6 +1,8 @@
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import { z } from 'zod'
 
+const maxSearchDomains = 10
+
 const dateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -16,7 +18,7 @@ export const searchConstraintsSchema = z.object({
   endDate: dateSchema.optional(),
   includeDomains: z
     .array(z.string().regex(/^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/))
-    .max(10)
+    .max(maxSearchDomains)
     .optional(),
   sourcePreference: z.enum(['any', 'primary']).optional(),
 })
@@ -65,14 +67,20 @@ function constrainTimeWindow(
 
 function constrainDomains(domains: string[] | undefined, scope: string[] | undefined) {
   if (!scope?.length) return
-  const matches = domains?.filter((domain) => {
+  const allowedDomains = scope.map((domain) => domain.toLowerCase())
+  const matches = new Set<string>()
+  for (const domain of domains ?? []) {
     const name = domain.toLowerCase()
-    return scope.some((item) => {
-      const allowed = item.toLowerCase()
-      return name === allowed || name.endsWith(`.${allowed}`)
-    })
-  })
-  return matches?.length ? matches : scope
+    for (const allowed of allowedDomains) {
+      if (name === allowed || name.endsWith(`.${allowed}`)) matches.add(name)
+      else if (allowed.endsWith(`.${name}`)) matches.add(allowed)
+    }
+  }
+  if (!matches.size) return scope
+  // A matched parent already covers any of its matched subdomains.
+  return [...matches]
+    .filter((domain, _, all) => !all.some((parent) => domain.endsWith(`.${parent}`)))
+    .slice(0, maxSearchDomains)
 }
 
 /** Inherited filters stay fixed. A research-wide date window bounds each individual task. */

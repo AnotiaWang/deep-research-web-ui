@@ -330,11 +330,15 @@ describe('research agent loop', () => {
         requestedSearchScope: {
           startDate: '2026-01-01',
           endDate: '2026-06-30',
-          includeDomains: ['rail.example', 'records.example'],
+          includeDomains: ['rail.example', 'records.example', 'east.archive.example'],
         },
         queries: [
           { ...task(schedule), ...march, includeDomains: ['docs.rail.example', 'other.example'] },
-          { ...task(schedule), ...april, includeDomains: ['records.example'] },
+          {
+            ...task(schedule),
+            ...april,
+            includeDomains: ['archive.example', 'records.example', 'east.archive.example'],
+          },
         ],
       }),
       extractCurrentSearch,
@@ -357,8 +361,8 @@ describe('research agent loop', () => {
         ]),
       [
         [march.startDate, march.endDate, ['docs.rail.example']],
-        [april.startDate, april.endDate, ['records.example']],
-        [june.startDate, '2026-06-30', ['rail.example', 'records.example']],
+        [april.startDate, april.endDate, ['east.archive.example', 'records.example']],
+        [june.startDate, '2026-06-30', ['rail.example', 'records.example', 'east.archive.example']],
       ],
     )
   })
