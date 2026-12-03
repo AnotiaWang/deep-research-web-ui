@@ -162,6 +162,7 @@
 
     <ReasoningAccordion
       v-if="node.generateLearningsReasoning"
+      :key="`${node.id}-learnings`"
       v-model="node.generateLearningsReasoning"
       class="my-2"
       :loading="
@@ -188,6 +189,7 @@
       <!-- Set loading default to true, because currently don't know how to handle it otherwise -->
       <ReasoningAccordion
         v-if="node.generateQueriesReasoning"
+        :key="`${node.id}-queries`"
         v-model="node.generateQueriesReasoning"
         :loading="
           node.status === 'generating_query_reasoning' || node.status === 'generating_query'
