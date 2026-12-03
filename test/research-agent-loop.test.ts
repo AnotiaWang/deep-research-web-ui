@@ -252,6 +252,29 @@ describe('research agent loop', () => {
     assert.ok(steps.every((step) => step.type !== 'error'))
   })
 
+  it('executes identical keywords when effective branch filters differ', async () => {
+    mockModel([
+      respond({ queries: [{ ...task(schedule), timeRange: 'week' }, task(costs)] }),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(
+        continuation(nextTask(schedule.toUpperCase(), '0-0'), nextTask(schedule, '0-1'), {
+          ...nextTask(schedule, '0-1'),
+          includeDomains: ['docs.example.com'],
+        }),
+      ),
+      extractCurrentSearch,
+      extractCurrentSearch,
+    ])
+    const { steps, searches } = await run({ maxDepth: 2 })
+    assert.deepEqual(searches, [schedule, costs, schedule, schedule])
+    const plans = steps.filter((step) => step.type === 'searching').map((step) => step.searchPlan)
+    assert.deepEqual(plans.slice(2), [
+      task(schedule),
+      { ...task(schedule), includeDomains: ['docs.example.com'] },
+    ])
+  })
+
   it('executes the saved node and anchors further rounds within its retry subtree', async () => {
     const anchor = '0-1-0'
     const calls = mockModel([

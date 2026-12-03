@@ -25,6 +25,21 @@ export function normalizeQueryKey(query: string): string {
   return query.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
+export function normalizeSearchDomains(domains: string[] = []): string[] {
+  return [...new Set(domains.map((domain) => domain.toLowerCase()))].sort()
+}
+
+function searchPlanKey(plan: SearchPlan): string {
+  return JSON.stringify([
+    normalizeQueryKey(plan.query),
+    plan.intent ?? 'general',
+    plan.timeRange,
+    plan.startDate,
+    plan.endDate,
+    normalizeSearchDomains(plan.includeDomains),
+  ])
+}
+
 export function createResearchBlackboard({
   rootQuery,
   anchorNodeId = '0',
@@ -51,7 +66,7 @@ export function createResearchBlackboard({
   let usedSearches = 0
   const validNodeIds = new Set([anchorNodeId])
   const childCounters = new Map<string, number>()
-  const seenQueries = new Set<string>()
+  const seenSearches = new Set<string>()
   const pendingNodeIds = new Set<string>()
   let learnings: BlackboardLearning[] = deduplicateLearnings(initialLearnings).map((learning) => ({
     ...learning,
@@ -80,10 +95,12 @@ export function createResearchBlackboard({
     return { nodeId, parentNodeId: resolvedParent }
   }
 
-  function registerExistingNode(nodeId: string, query?: string): void {
+  function registerExistingNode(nodeId: string): void {
     validNodeIds.add(nodeId)
-    const key = normalizeQueryKey(query ?? '')
-    if (key) seenQueries.add(key)
+  }
+
+  function recordAttemptedSearch(plan: SearchPlan): void {
+    seenSearches.add(searchPlanKey(plan))
   }
 
   function remainingSearches(): number {
@@ -100,17 +117,19 @@ export function createResearchBlackboard({
     const selected = new Map<string, SearchPlan & { parentNodeId?: string }>()
     for (const { parentNodeId: requestedParent, ...candidate } of candidates) {
       if (selected.size >= limit) break
-      const key = normalizeQueryKey(candidate.query)
-      if (!key || seenQueries.has(key) || selected.has(key)) continue
+      if (!normalizeQueryKey(candidate.query)) continue
       const parentNodeId =
         requestedParent && isValidParentNodeId(requestedParent) ? requestedParent : anchorNodeId
       const constraints = constraintsForParent?.(parentNodeId) ?? baseConstraints
-      selected.set(key, { ...resolveSearchPlan(candidate, constraints), parentNodeId })
+      const plan = resolveSearchPlan(candidate, constraints)
+      const key = searchPlanKey(plan)
+      if (seenSearches.has(key) || selected.has(key)) continue
+      selected.set(key, { ...plan, parentNodeId })
     }
 
     return Array.from(selected, ([key, { parentNodeId, ...plan }]) => {
       const node = allocateChildNodeId(parentNodeId)
-      seenQueries.add(key)
+      seenSearches.add(key)
       pendingNodeIds.add(node.nodeId)
       return { ...plan, ...node }
     })
@@ -199,6 +218,7 @@ export function createResearchBlackboard({
     isValidParentNodeId,
     allocateChildNodeId,
     registerExistingNode,
+    recordAttemptedSearch,
     planTasks,
     recordTaskOutcome,
     remainingSearches,

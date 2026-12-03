@@ -41,13 +41,46 @@ describe('query planning', () => {
     ])
   })
 
-  it('skips the query from a registered retry node', () => {
+  it('skips the same effective search attempted by a retry node', () => {
     const board = makeBlackboard({ anchorNodeId: '0-2' })
-    board.registerExistingNode('0-2', '  Existing\tquery  ')
+    board.recordAttemptedSearch(searchPlan('  Existing\tquery  '))
     const followUp = searchPlan('Follow-up query')
     assert.deepEqual(board.planTasks([searchPlan('existing query'), followUp], 2), [
       { ...followUp, nodeId: '0-2-0', parentNodeId: '0-2' },
     ])
+  })
+
+  it('allows comparison searches and deduplicates equivalent effective filters', () => {
+    const board = makeBlackboard()
+    const current = {
+      ...searchPlan('Product releases'),
+      timeRange: 'week' as const,
+      includeDomains: ['docs.example.com', 'example.com'],
+    }
+    const previous = { ...current, timeRange: 'month' as const }
+    const elsewhere = { ...current, includeDomains: ['elsewhere.example'] }
+    board.recordAttemptedSearch(current)
+    assert.deepEqual(
+      board.planTasks(
+        [
+          {
+            ...current,
+            query: 'PRODUCT RELEASES',
+            intent: 'general',
+            sourcePreference: 'primary',
+            includeDomains: ['EXAMPLE.COM', 'docs.example.com', 'example.com'],
+          },
+          previous,
+          elsewhere,
+        ],
+        4,
+      ),
+      [
+        { ...previous, nodeId: '0-0', parentNodeId: '0' },
+        { ...elsewhere, nodeId: '0-1', parentNodeId: '0' },
+      ],
+    )
+    assert.deepEqual(board.planTasks([elsewhere], 1), [])
   })
 
   it('applies the inherited domain and date window to every accepted plan', () => {

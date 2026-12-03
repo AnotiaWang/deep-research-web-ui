@@ -32,6 +32,7 @@ import {
 import {
   createResearchBlackboard,
   normalizeQueryKey,
+  normalizeSearchDomains,
   type BlackboardTaskStatus,
 } from '~~/lib/core/research-blackboard'
 import {
@@ -109,6 +110,7 @@ type ResearchNodeOutcome = {
   followUpQuestions: string[]
   error?: string
   plan?: SearchPlan
+  attemptedSearches: SearchPlan[]
 }
 
 export async function deepResearch({
@@ -215,10 +217,8 @@ export async function deepResearch({
     for (const [index, task] of tasks.entries()) {
       const outcome = outcomes[index]!
       const plan = outcome.plan
-      if (plan) {
-        executedPlans.set(task.nodeId, plan)
-        blackboard.registerExistingNode(task.nodeId, plan.query)
-      }
+      if (plan) executedPlans.set(task.nodeId, plan)
+      for (const attempt of outcome.attemptedSearches) blackboard.recordAttemptedSearch(attempt)
       blackboard.recordTaskOutcome({
         ...outcome,
         nodeId: task.nodeId,
@@ -277,7 +277,7 @@ export async function deepResearch({
         )
       }
     }
-    for (const task of initialTasks) blackboard.registerExistingNode(task.nodeId, task.query)
+    for (const task of initialTasks) blackboard.registerExistingNode(task.nodeId)
     let lastRound = await runRound(initialTasks)
 
     if (
@@ -374,8 +374,7 @@ function sharedInitialConstraints(
   if (!first) return explicitConstraints
 
   // Only restrictions shared across initial branches apply to anchor-level searches.
-  const domainKey = (domains?: string[]) =>
-    [...new Set(domains?.map((domain) => domain.toLowerCase()))].sort().join(',')
+  const domainKey = (domains?: string[]) => normalizeSearchDomains(domains).join(',')
   const domains = domainKey(first.includeDomains)
   const hasSharedDomains =
     domains && plans.every((plan) => domainKey(plan.includeDomains) === domains)
@@ -492,6 +491,7 @@ async function executeResearchNode(
   let nodeLearnings: ResearchLearning[] = []
   let searchingWeb = false
   let plan: SearchPlan | undefined
+  const attemptedSearches: SearchPlan[] = []
   try {
     throwIfAborted(signal)
     plan = resolveSearchPlan(searchPlanSchema.parse(task), searchConstraints)
@@ -519,7 +519,8 @@ async function executeResearchNode(
       })
     for (let attempt = sourceUrls.length ? 0 : 1; attempt <= 2; attempt++) {
       throwIfAborted(signal)
-      if (attempt > 0)
+      if (attempt > 0) {
+        attemptedSearches.push(plan)
         progress({
           type: 'searching',
           query: plan.query,
@@ -527,6 +528,7 @@ async function executeResearchNode(
           attempt,
           nodeId,
         })
+      }
       let limitations: SearchLimitation[] = []
       let results: WebSearchResult[]
       if (attempt === 0) {
@@ -659,11 +661,11 @@ async function executeResearchNode(
     const followUpQuestions = searchResult.followUpQuestions ?? []
     if (!nodeLearnings.length) {
       progress({ type: 'no_evidence', assessment: assessment!, nodeId })
-      return { status: 'no_evidence', learnings: [], followUpQuestions, plan }
+      return { status: 'no_evidence', learnings: [], followUpQuestions, plan, attemptedSearches }
     }
     const result = { learnings: nodeLearnings, followUpQuestions }
     progress({ type: 'node_complete', result, nodeId })
-    return { status: 'verified', ...result, plan }
+    return { status: 'verified', ...result, plan, attemptedSearches }
   } catch (error) {
     if (signal?.aborted || isAbortError(error)) throw error
     if (nodeLearnings.length) {
@@ -686,6 +688,7 @@ async function executeResearchNode(
       followUpQuestions: [],
       error: message,
       plan,
+      attemptedSearches,
     }
   }
 }
