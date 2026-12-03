@@ -3,7 +3,7 @@
   import type { AssistantMessagePart, ThreadSettings } from '~~/shared/types/agent-thread'
   import { AGENT_BUDGET_PRESETS } from '~~/shared/types/agent-thread'
   import { toClientErrorMessage } from '~~/shared/utils/redact'
-  import type { AgentHarness } from '~/composables/useAgentHarness'
+  import { readClarificationReply, type AgentHarness } from '~/composables/useAgentHarness'
   import ActivityRail from './ActivityRail.vue'
   import ActivityStepItem from './ActivityStepItem.vue'
   import AssistantMarkdown from './AssistantMarkdown.vue'
@@ -40,6 +40,10 @@
     removeQueuedSteering,
   } = props.harness
   const defaultSettings: ThreadSettings = { preset: 'auto', ...AGENT_BUDGET_PRESETS.auto }
+  const remoteRunning = computed(
+    () => thread.value?.status === 'running' && !store.isOwnedByCurrentTab(thread.value.id),
+  )
+  const stopPending = computed(() => !!thread.value && store.isStopPending(thread.value.id))
   const hasStarted = computed(
     () => thread.value?.messages.some(({ role }) => role === 'user') ?? false,
   )
@@ -58,6 +62,8 @@
   const scroller = useTemplateRef<HTMLElement>('scroller')
   const content = useTemplateRef<HTMLElement>('content')
   const stickToBottom = ref(true)
+  let lastScrollTop = 0
+  let touchY: number | undefined
   let pendingSend: symbol | undefined
   let pendingSettings: Promise<unknown> | undefined
 
@@ -78,10 +84,19 @@
     return groups
   }
   const messagesWithGroups = computed(() =>
-    thread.value?.messages.map((message) => ({
-      message,
-      groups: message.role === 'assistant' ? groupParts(message.parts) : [],
-    })),
+    thread.value?.messages.map((message, index, messages) => {
+      const groups = message.role === 'assistant' ? groupParts(message.parts) : []
+      const answered = groups.filter((part) => part.type === 'clarification' && part.answered)
+      const reply = messages[index + 1]
+      const clarificationReplies = new Map<string, ReturnType<typeof readClarificationReply>>()
+      if (reply?.role === 'user' && (reply.replyToRequestId || answered.length === 1)) {
+        for (const part of answered) {
+          if (part.type === 'clarification')
+            clarificationReplies.set(part.requestId, readClarificationReply(part, reply))
+        }
+      }
+      return { message, groups, clarificationReplies }
+    }),
   )
   const clockMs = ref(Date.now())
   const { pause: pauseClock, resume: resumeClock } = useIntervalFn(
@@ -118,13 +133,30 @@
 
   function trackScroll() {
     const el = scroller.value
-    if (el?.clientHeight)
-      stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+    if (!el?.clientHeight) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+    stickToBottom.value = nearBottom && (stickToBottom.value || el.scrollTop > lastScrollTop)
+    lastScrollTop = el.scrollTop
+  }
+
+  function releaseScroll() {
+    stickToBottom.value = false
+    lastScrollTop = scroller.value?.scrollTop ?? 0
+  }
+
+  function trackTouch(event: TouchEvent) {
+    const y = event.touches[0]?.clientY
+    if (event.type === 'touchmove' && y !== undefined && touchY !== undefined && y > touchY)
+      releaseScroll()
+    touchY = y
   }
 
   function scrollToBottom() {
     stickToBottom.value = true
-    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+    if (scroller.value) {
+      scroller.value.scrollTop = scroller.value.scrollHeight
+      lastScrollTop = scroller.value.scrollTop
+    }
   }
 
   useResizeObserver([content, scroller], () => {
@@ -160,7 +192,7 @@
   }
 
   async function send(text: string) {
-    if (pendingSend) return
+    if (pendingSend || remoteRunning.value) return
     const attempt = Symbol()
     const submittedDraft = draft.value
     pendingSend = attempt
@@ -195,7 +227,26 @@
 <template>
   <section class="relative flex h-full min-w-0 flex-col overflow-hidden bg-[var(--ws-canvas)]">
     <div
-      v-if="hasResumableCheckpoint && !dismissedCheckpoint"
+      v-if="remoteRunning"
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ws-border)] bg-[var(--ws-surface-subtle)] px-4 py-2 text-xs sm:px-5"
+    >
+      <span role="status" class="flex items-center gap-1.5 text-[var(--ws-ink-secondary)]">
+        <UIcon name="i-lucide-panels-top-left" class="size-3.5 shrink-0" aria-hidden="true" />
+        {{ $t('workspace.remoteRun.banner') }}
+      </span>
+      <UButton
+        size="xs"
+        color="neutral"
+        variant="soft"
+        class="shrink-0"
+        :loading="stopPending"
+        @click="stop"
+      >
+        {{ $t(stopPending ? 'workspace.remoteRun.stopPending' : 'workspace.composer.stop') }}
+      </UButton>
+    </div>
+    <div
+      v-else-if="hasResumableCheckpoint && !dismissedCheckpoint"
       class="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ws-border)] bg-[var(--ws-surface-subtle)] px-4 py-2 text-xs sm:px-5"
     >
       <span class="flex items-center gap-1.5 text-[var(--ws-ink-secondary)]">
@@ -223,6 +274,9 @@
       class="ws-scroll-stable min-h-0 overflow-y-auto px-4 sm:px-8"
       :class="hasStarted ? 'flex-1' : 'mt-auto'"
       @scroll.passive="trackScroll"
+      @wheel.passive="$event.deltaY < 0 && releaseScroll()"
+      @touchstart.passive="trackTouch"
+      @touchmove.passive="trackTouch"
     >
       <div
         ref="content"
@@ -237,7 +291,7 @@
           @pick-example="prefill"
         />
         <template
-          v-for="({ message, groups }, messageIndex) in messagesWithGroups"
+          v-for="({ message, groups, clarificationReplies }, messageIndex) in messagesWithGroups"
           :key="message.id"
         >
           <div
@@ -306,6 +360,8 @@
                 :intro="group.intro"
                 :questions="group.questions"
                 :answered="group.answered"
+                :submitted-answers="clarificationReplies.get(group.requestId)?.answers"
+                :skipped="clarificationReplies.get(group.requestId)?.skipped"
                 :disabled="thread?.status !== 'awaiting_user'"
                 @submit="submitClarification"
               />
@@ -366,8 +422,12 @@
       :budget-usage="budgetUsage"
       :has-started="hasStarted"
       :disabled="!store.isHydrated"
+      :remote-running="remoteRunning"
+      :stop-pending="stopPending"
+      :show-resume="hasResumableCheckpoint && dismissedCheckpoint"
       @send="send"
       @stop="stop"
+      @resume="resumeFromCheckpoint"
       @interrupt-and-steer="interruptAndSteer"
       @edit-queue-item="editQueuedSteering($event.id, $event.content)"
       @remove-queue-item="removeQueuedSteering"

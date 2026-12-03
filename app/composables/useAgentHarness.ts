@@ -7,8 +7,10 @@ import type {
   AssistantMessagePart,
   ResearchGraphNode,
   ResearchThread,
+  ThreadMessage,
   UserMessageKind,
 } from '~~/shared/types/agent-thread'
+import { isAiApiKeyRequired } from '~~/shared/utils/ai-model'
 import { createRuntimeId } from '~~/shared/utils/id'
 import { normalizeReadableUrl } from '~~/shared/utils/source-url'
 import { useAgentTransport } from '~/composables/useAgentTransport'
@@ -55,7 +57,7 @@ export interface AgentHarness {
   editQueuedSteering(id: string, content: string): Promise<void>
   removeQueuedSteering(id: string): Promise<void>
   interruptAndSteer(queueItemId?: string): Promise<void>
-  stop(): void
+  stop(): Promise<void>
   resumeFromCheckpoint(): Promise<void>
   retryLastStep(): Promise<void>
   retryGraphNode(nodeId: string): Promise<void>
@@ -65,6 +67,49 @@ export interface AgentHarness {
 type ThreadStore = ReturnType<typeof useThreadsStore>
 type Clarification = Extract<AssistantMessagePart, { type: 'clarification' }>
 type RunningThread = { controller: AgentLoopController; commands: number }
+const SKIP_CLARIFICATION = 'Skip clarification and continue with the existing research request.'
+
+export function readClarificationReply(
+  clarification: Clarification,
+  reply?: ThreadMessage,
+): Pick<ClarificationAnswerPayload, 'answers' | 'skipped'> | undefined {
+  if (
+    !clarification.answered ||
+    clarification.supersededBySteering ||
+    reply?.role !== 'user' ||
+    reply.kind !== 'clarification' ||
+    (reply.replyToRequestId && reply.replyToRequestId !== clarification.requestId)
+  )
+    return
+  const content = reply.content.trim()
+  if (content === SKIP_CLARIFICATION) return { answers: [], skipped: true }
+
+  const blocks = content.split(/\n\n(?=Q: )/u)
+  const answers: ClarificationAnswerPayload['answers'] = []
+  for (const question of clarification.questions) {
+    const prefix = `Q: ${question.question}\nA: `
+    const block = blocks[0]
+    if (!block?.startsWith(prefix)) continue
+    blocks.shift()
+    let customText = block.slice(prefix.length)
+    const selectedOptions: string[] = []
+    const options = [...(question.options ?? [])]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+    while (customText && question.kind !== 'text') {
+      const option = options.find(
+        (value) => customText === value || customText.startsWith(`${value}; `),
+      )
+      if (!option || selectedOptions.includes(option)) break
+      selectedOptions.push(option)
+      customText = customText.slice(option.length + 2)
+      if (question.kind === 'single') break
+    }
+    if (selectedOptions.length || customText)
+      answers.push({ questionId: question.id, selectedOptions, customText })
+  }
+  if (!blocks.length && answers.length) return { answers, skipped: false }
+}
 
 const workspaces = new WeakMap<
   ThreadStore,
@@ -189,7 +234,7 @@ function transportWithRetry(transport: AgentTransport, toolCall: AgentToolCall):
   }
 }
 
-export function useAgentHarness(): AgentHarness {
+export function useAgentHarness(notifyWarning?: (message: string) => void): AgentHarness {
   const store = useThreadsStore()
   const transport = useAgentTransport()
   const configStore = useConfigStore()
@@ -226,6 +271,20 @@ export function useAgentHarness(): AgentHarness {
 
   function canRun() {
     if (configStore.isConfigValid) return true
+    const { ai, webSearch } = configStore.config
+    const missingAi = isAiApiKeyRequired(ai.provider) && !ai.apiKey?.trim()
+    const missingSearch =
+      !webSearch.apiKey?.trim() &&
+      (['tavily', 'serply', 'exa', 'google-pse'].includes(webSearch.provider) ||
+        (['firecrawl', 'crw'].includes(webSearch.provider) && !webSearch.apiBase?.trim()))
+    const missingKey = missingAi
+      ? missingSearch
+        ? 'missingBothKeys'
+        : 'missingAiKey'
+      : missingSearch
+        ? 'missingSearchKey'
+        : 'invalidSetup'
+    notifyWarning?.(t(`workspace.config.${missingKey}`))
     configStore.showConfigManager = true
     return false
   }
@@ -373,10 +432,9 @@ export function useAgentHarness(): AgentHarness {
       })
       .join('\n\n')
     if (!payload.skipped && !content) return
-    const skipMessage = 'Skip clarification and continue with the existing research request.'
     workspace.pendingClarifications.add(thread.id)
     try {
-      await run(thread, (loop) => loop.sendMessage(payload.skipped ? skipMessage : content))
+      await run(thread, (loop) => loop.sendMessage(payload.skipped ? SKIP_CLARIFICATION : content))
     } finally {
       workspace.pendingClarifications.delete(thread.id)
     }
@@ -410,10 +468,15 @@ export function useAgentHarness(): AgentHarness {
     await store.init()
     const thread = store.activeThread
     if (!thread?.steeringQueue.length) return
-    const controller = runs.get(thread.id)?.controller
-    const queue = controller?.getThread().steeringQueue ?? thread.steeringQueue
-    if (queueItemId && !queue.some(({ id }) => id === queueItemId)) return
-    await run(prepareResumeContext(thread), (loop) => loop.interruptAndSteer(queueItemId))
+    if (queueItemId && !thread.steeringQueue.some(({ id }) => id === queueItemId)) return
+    await run(prepareResumeContext(thread), async (loop) => {
+      if (queueItemId) {
+        const queue = loop.getThread().steeringQueue
+        if (!queue.some(({ id }) => id === queueItemId)) return
+        if (queue[0]?.id !== queueItemId) loop.reorderSteering([queueItemId])
+      }
+      await loop.interruptAndSteer(queueItemId)
+    })
   }
 
   async function resumeFromCheckpoint() {
@@ -516,8 +579,19 @@ export function useAgentHarness(): AgentHarness {
       content.trim() ? updateQueuedSteering(id, content.trim()) : Promise.resolve(),
     removeQueuedSteering: (id) => updateQueuedSteering(id),
     interruptAndSteer,
-    stop() {
-      if (store.activeThreadId) runs.get(store.activeThreadId)?.controller.stop()
+    async stop() {
+      const id = store.activeThreadId
+      if (!id) return
+      const result = await store.requestThreadStop(id)
+      if (result !== 'done' && store.activeThreadId === id) {
+        notifyWarning?.(
+          t(
+            result === 'timeout'
+              ? 'workspace.remoteRun.stopTimeout'
+              : 'workspace.remoteRun.stopUnavailable',
+          ),
+        )
+      }
     },
     resumeFromCheckpoint,
     retryLastStep,

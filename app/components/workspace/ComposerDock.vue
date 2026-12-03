@@ -25,10 +25,14 @@
     budgetUsage: ComposerBudgetUsage
     hasStarted: boolean
     disabled?: boolean
+    remoteRunning?: boolean
+    stopPending?: boolean
+    showResume?: boolean
   }>()
   const emit = defineEmits<{
     send: [text: string]
     stop: []
+    resume: []
     'interrupt-and-steer': [queueItemId?: string]
     'edit-queue-item': [payload: { id: string; content: string }]
     'remove-queue-item': [id: string]
@@ -41,6 +45,25 @@
   const maxSearches = ref<number | ''>(props.settings.maxSearches)
   const maxReads = ref<number | ''>(props.settings.maxReads)
   const running = computed(() => props.threadStatus === 'running')
+  const inputDisabled = computed(() => props.disabled || props.remoteRunning)
+  const searchesExhausted = computed(
+    () =>
+      props.budgetUsage.maxSearches > 0 &&
+      props.budgetUsage.usedSearches >= props.budgetUsage.maxSearches,
+  )
+  const readsExhausted = computed(
+    () =>
+      props.budgetUsage.maxReads > 0 && props.budgetUsage.usedReads >= props.budgetUsage.maxReads,
+  )
+  const budgetUsageLabel = computed(() =>
+    t('workspace.composer.budgetUsage', {
+      usedS: props.budgetUsage.usedSearches,
+      maxS: props.budgetUsage.maxSearches,
+      usedR: props.budgetUsage.usedReads,
+      maxR: props.budgetUsage.maxReads,
+      evidence: props.budgetUsage.verifiedLearnings,
+    }),
+  )
   const text = computed(() => modelValue.value.trim())
   const placeholder = computed(() => {
     if (running.value) return t('workspace.composer.placeholderRunning')
@@ -105,7 +128,7 @@
   }
 
   function submit() {
-    if (!props.disabled && text.value) emit('send', text.value)
+    if (!inputDisabled.value && text.value) emit('send', text.value)
   }
 
   function handleEnter(event: KeyboardEvent) {
@@ -126,7 +149,7 @@
     >
       <SteeringQueueBar
         :steering-queue="steeringQueue"
-        :disabled="disabled"
+        :disabled="inputDisabled"
         @interrupt-and-steer="emit('interrupt-and-steer', $event)"
         @edit-queue-item="emit('edit-queue-item', $event)"
         @remove-queue-item="emit('remove-queue-item', $event)"
@@ -137,12 +160,23 @@
         rows="1"
         :placeholder="placeholder"
         :aria-label="placeholder"
-        :disabled="disabled"
+        :disabled="inputDisabled"
         class="block max-h-[160px] w-full resize-none overflow-y-auto bg-transparent px-4 pt-3 pb-1.5 text-[14.5px] leading-relaxed text-[var(--ws-ink)] placeholder:text-[var(--ws-ink-secondary)] placeholder:opacity-100 focus:outline-none"
         @keydown.enter="handleEnter"
       />
       <div class="flex items-center justify-between gap-2 px-3 pt-1 pb-2.5">
-        <div class="flex min-w-0 items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-1 sm:gap-2">
+          <UButton
+            v-if="showResume"
+            icon="i-lucide-play"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            :disabled="disabled"
+            @click="emit('resume')"
+          >
+            {{ $t('workspace.checkpoint.resume') }}
+          </UButton>
           <UPopover
             :open="budgetOpen"
             :content="{ align: 'start', sideOffset: 8 }"
@@ -308,22 +342,38 @@
           </UPopover>
           <span
             v-if="hasStarted"
-            class="hidden truncate font-mono text-[11px] tabular-nums text-[var(--ws-ink-muted)] sm:block"
+            class="min-w-0 font-mono text-[11px] tabular-nums text-[var(--ws-ink-muted)]"
+            :title="
+              searchesExhausted || readsExhausted
+                ? `${budgetUsageLabel} · ${$t('workspace.composer.budgetExhausted')}`
+                : budgetUsageLabel
+            "
           >
-            {{
-              $t('workspace.composer.budgetUsage', {
-                usedS: budgetUsage.usedSearches,
-                maxS: budgetUsage.maxSearches,
-                usedR: budgetUsage.usedReads,
-                maxR: budgetUsage.maxReads,
-                evidence: budgetUsage.verifiedLearnings,
-              })
-            }}
+            <span class="sr-only">
+              {{ budgetUsageLabel }}
+              <template v-if="searchesExhausted || readsExhausted">
+                · {{ $t('workspace.composer.budgetExhausted') }}
+              </template>
+            </span>
+            <span
+              aria-hidden="true"
+              class="hidden truncate sm:block"
+              :class="(searchesExhausted || readsExhausted) && 'text-[var(--ws-accent-pending)]'"
+              >{{ budgetUsageLabel }}</span
+            >
+            <span aria-hidden="true" class="flex flex-wrap gap-x-1.5 sm:hidden">
+              <span :class="searchesExhausted && 'text-[var(--ws-accent-pending)]'">
+                S {{ budgetUsage.usedSearches }}/{{ budgetUsage.maxSearches }}
+              </span>
+              <span :class="readsExhausted && 'text-[var(--ws-accent-pending)]'">
+                R {{ budgetUsage.usedReads }}/{{ budgetUsage.maxReads }}
+              </span>
+            </span>
           </span>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
           <button
-            v-if="running && text"
+            v-if="running && text && !remoteRunning"
             type="button"
             class="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--ws-ink)] px-2.5 text-xs font-medium text-[var(--ws-ink-inverted)] disabled:opacity-30"
             :disabled="disabled"
@@ -336,12 +386,20 @@
             v-if="running"
             type="button"
             class="inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[var(--ws-border-strong)] text-xs text-[var(--ws-ink)] hover:bg-[var(--ws-surface-subtle)]"
-            :class="text ? 'w-7' : 'px-2.5'"
-            :aria-label="$t('workspace.composer.stop')"
+            :class="text && !remoteRunning ? 'w-7' : 'px-2.5'"
+            :aria-label="
+              $t(stopPending ? 'workspace.remoteRun.stopPending' : 'workspace.composer.stop')
+            "
+            :aria-busy="stopPending"
+            :disabled="disabled || stopPending"
             @click="emit('stop')"
           >
-            <UIcon name="i-lucide-square" class="size-3.5" />
-            <span v-if="!text">{{ $t('workspace.composer.stop') }}</span>
+            <UIcon
+              :name="stopPending ? 'i-lucide-loader-circle' : 'i-lucide-square'"
+              class="size-3.5"
+              :class="stopPending && 'motion-safe:animate-spin'"
+            />
+            <span v-if="!text || remoteRunning">{{ $t('workspace.composer.stop') }}</span>
           </button>
           <button
             v-else

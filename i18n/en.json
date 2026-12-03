@@ -19,6 +19,31 @@
     "title": "Settings",
     "disclaimer": "Settings are stored locally in your browser.",
     "save": "Save",
+    "readiness": {
+      "ready": "Ready",
+      "incomplete": "Needs setup",
+      "saveIncomplete": "Your settings are saved here. Finish both steps before starting research."
+    },
+    "connectionTest": {
+      "button": "Test connection",
+      "cancel": "Cancel test",
+      "testing": "Testing connection…",
+      "cancelled": "Test cancelled.",
+      "aiSuccess": "Connected to the model list. Model generation was not tested.",
+      "searchSuccess": "The search API accepted the test query.",
+      "searchQuotaHint": "This may use one standard search credit.",
+      "missingFields": "Fill in the required connection fields first.",
+      "invalidBase": "Enter a valid HTTP or HTTPS API address.",
+      "unauthorized": "The provider rejected the API key. Check that it is correct and still active.",
+      "paymentRequired": "Check your provider balance, billing, or available credits.",
+      "forbidden": "Access denied. Check your API key permissions and provider restrictions.",
+      "rateLimited": "The provider is rate limiting requests. Try again later.",
+      "networkOrCors": "Could not reach the provider. Check your connection and whether the endpoint allows browser access (CORS).",
+      "timeout": "The provider took too long to respond.",
+      "unsupported": "This endpoint does not support this connection test.",
+      "invalidResponse": "The provider returned an unexpected response. Check the API address.",
+      "httpError": "The provider returned HTTP {status}. Check the API address and provider status."
+    },
     "ai": {
       "provider": "AI Provider",
       "apiKey": "API Key",
@@ -408,7 +433,9 @@
     },
     "topbar": {
       "toggleSidebar": "Toggle history sidebar",
-      "newThreadTitle": "New research"
+      "newThreadTitle": "New research",
+      "reportReady": "Report ready",
+      "reportVersion": "Report v{version}"
     },
     "tabs": {
       "chat": "Chat",
@@ -418,8 +445,16 @@
     },
     "sidebar": {
       "newResearch": "New research",
-      "searchPlaceholder": "Filter threads…",
+      "searchPlaceholder": "Search research titles and content…",
       "empty": "No research threads yet",
+      "noMatches": "No research matches your search.",
+      "clearSearch": "Clear search",
+      "renameThread": "Rename “{title}”",
+      "renameFailed": "Could not rename this research.",
+      "exportAll": "Export all research",
+      "backupNearLimit": "You have {count} of {limit} research records. Consider exporting a backup.",
+      "backupAtLimit": "You’ve reached the limit of {limit} research records. Export a backup to keep a copy.",
+      "backupEviction": "{count} older research records were removed to free up space.",
       "deleteThread": "Delete “{title}”",
       "confirmDelete": "Delete?",
       "confirmDeleteLabel": "Delete? Confirm deletion of “{title}”",
@@ -437,7 +472,32 @@
     "empty": {
       "heading": "What would you like to research?",
       "subtitle": "Autonomous search and verbatim source verification. Steer mid-run or ask follow-ups to revise the report.",
-      "configureNow": "Configure"
+      "configureNow": "Configure",
+      "readiness": {
+        "title": "Get ready to start research",
+        "configureAi": "Configure an AI model",
+        "configureSearch": "Configure web search"
+      },
+      "hosted": {
+        "summary": "Hosted · Model: {model} · Search: {searchProvider}",
+        "checking": "Checking access…",
+        "locked": "Locked",
+        "unlocked": "Unlocked",
+        "notRequired": "No password required",
+        "unknown": "Access could not be verified"
+      }
+    },
+    "remoteRun": {
+      "banner": "This research is running in another browser tab.",
+      "stopPending": "Asking the other browser tab to stop…",
+      "stopUnavailable": "Could not request a stop in the other browser tab. Research may still be running there.",
+      "stopTimeout": "The other browser tab did not confirm the stop in time. Research may still be running there."
+    },
+    "config": {
+      "missingAiKey": "Add an AI provider API key before starting research.",
+      "missingSearchKey": "Add a search provider API key before starting research.",
+      "missingBothKeys": "Add API keys for both AI and search before starting research.",
+      "invalidSetup": "Complete the AI and search settings before starting research."
     },
     "checkpoint": {
       "banner": "Previous run was interrupted. {count} verified findings were preserved.",
@@ -487,6 +547,7 @@
     "steering": {
       "queuedCount": "{count} queued · injects after current step",
       "interruptNow": "Interrupt & apply now",
+      "interruptItemNow": "Interrupt and apply this instruction now",
       "edit": "Edit",
       "remove": "Remove",
       "save": "Save instruction"
@@ -499,6 +560,7 @@
       "queue": "Queue",
       "stop": "Stop",
       "budgetLabel": "Research depth",
+      "budgetExhausted": "Research budget exhausted.",
       "presetBudget": "{maxSearches} searches · {maxReads} reads",
       "presetHints": {
         "auto": "Adapts depth to query complexity",

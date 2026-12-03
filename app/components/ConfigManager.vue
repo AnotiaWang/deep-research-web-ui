@@ -1,51 +1,115 @@
 <script setup lang="ts">
+  import { createReusableTemplate } from '@vueuse/core'
   import {
     isAiApiKeyRequired,
     resolveAiProtocol,
     supportsResponsesProtocol,
   } from '~~/shared/utils/ai-model'
   import {
-    DEFAULT_AI_MODEL,
     getAiModelSettings,
     parseAiReasoningEffort,
     parseAiTemperature,
   } from '~~/shared/utils/ai-model-settings'
-  import type { AiApiProtocol } from '~~/shared/types/config'
+  import type {
+    AiApiProtocol,
+    ConfigAiProvider,
+    ConfigWebSearchProvider,
+  } from '~~/shared/types/config'
+  import type { ConfigManagerSection } from '~/stores/config'
+  import { getModelsUrl, parseAiBaseUrl, type ListedAiModel } from '~/utils/models-fetch'
   import {
-    getModelsUrl,
-    parseAiBaseUrl,
-    parseModelsResponse,
-    type ListedAiModel,
-  } from '~/utils/models-fetch'
+    listAiModels,
+    testAiConnection,
+    testSearchConnection,
+    type ConnectionTestFailure,
+  } from '~/utils/provider-connection-test'
 
+  const configStore = useConfigStore()
   const {
     config,
     aiApiBase,
     webSearchApiBase,
+    isServerMode,
+    isAiConfigValid,
+    isWebSearchConfigValid,
+    configManagerSection,
     showConfigManager: showModal,
-  } = storeToRefs(useConfigStore())
+  } = storeToRefs(configStore)
   const { t, n } = useI18n()
-  const runtimeConfig = useRuntimeConfig()
-  const isServerMode = computed(() => runtimeConfig.public.serverMode)
 
   const loadingAiModels = ref(false)
   const aiModels = ref<ListedAiModel[]>([])
   const aiModelsError = ref<'invalidBase' | 'auth' | 'http' | 'network' | 'invalidResponse'>()
+  let autoAiModelsRequest: AbortController | undefined
 
-  const activeSections = ref(['0', '1'])
+  const activeSections = ref(['ai', 'web-search'])
+  const aiProviderSelect = useTemplateRef<{ triggerRef?: HTMLButtonElement }>('aiProviderSelect')
+  const searchProviderSelect = useTemplateRef<{ triggerRef?: HTMLButtonElement }>(
+    'searchProviderSelect',
+  )
   const settingSections = computed(() => [
     {
       label: t('settings.ai.provider'),
       icon: 'i-lucide-bot',
+      value: 'ai',
       slot: 'ai',
     },
     {
       label: t('settings.webSearch.provider'),
       icon: 'i-lucide-search',
+      value: 'web-search',
       slot: 'web-search',
     },
   ])
-  const aiProviderOptions = computed(() => [
+  const readiness = computed(
+    () =>
+      [
+        { section: 'ai', label: t('settings.ai.provider'), ready: isAiConfigValid.value },
+        {
+          section: 'web-search',
+          label: t('settings.webSearch.provider'),
+          ready: isWebSearchConfigValid.value,
+        },
+      ] as const,
+  )
+  const firstIncompleteSection = computed(
+    () => readiness.value.find((item) => !item.ready)?.section,
+  )
+  const attemptedSave = ref(false)
+
+  async function focusSection(section: ConfigManagerSection) {
+    if (!activeSections.value.includes(section)) activeSections.value.push(section)
+    await nextTick()
+    if (!showModal.value) return
+    const select = section === 'ai' ? aiProviderSelect : searchProviderSelect
+    select.value?.triggerRef?.focus()
+  }
+
+  function focusRequestedSection() {
+    const section = configManagerSection.value
+    configManagerSection.value = undefined
+    if (section) void focusSection(section)
+  }
+
+  function saveSettings() {
+    const section = firstIncompleteSection.value
+    if (!section) {
+      showModal.value = false
+      return
+    }
+    attemptedSave.value = true
+    void focusSection(section)
+  }
+  type ProviderOption<Provider extends string> = {
+    label: string
+    value: Provider
+    help?: string
+    _help?: string
+    link?: string
+    linkText?: string
+    supportsCustomApiBase?: boolean
+  }
+  const aiProviderOptions = computed<ProviderOption<ConfigAiProvider>[]>(() => [
     {
       label: t('settings.ai.providers.openaiCompatible.title'),
       help: 'settings.ai.providers.openaiCompatible.description',
@@ -96,7 +160,7 @@
       linkText: 'docs.litellm.ai',
     },
   ])
-  const webSearchProviderOptions = computed(() => [
+  const webSearchProviderOptions = computed<ProviderOption<ConfigWebSearchProvider>[]>(() => [
     {
       label: 'Tavily',
       value: 'tavily',
@@ -143,7 +207,7 @@
       ? [
           {
             label: 'Parallel Search MCP',
-            value: 'parallel',
+            value: 'parallel' as const,
             help: 'settings.webSearch.providers.parallel.help',
             _help: t('settings.webSearch.providers.parallel.help'),
             link: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
@@ -268,27 +332,26 @@
   const debouncedListAiModels = useDebounceFn(
     async (url: string, apiKey: string | undefined, signal: AbortSignal) => {
       if (signal.aborted) return
-      try {
-        const response = await fetch(url, {
-          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
-          signal,
-        })
-        if (signal.aborted) return
-        if (!response.ok) {
-          aiModelsError.value = response.status === 401 || response.status === 403 ? 'auth' : 'http'
-          return
+      const result = await listAiModels(url, apiKey, signal)
+      if (signal.aborted) return
+      loadingAiModels.value = false
+      if (result.ok) {
+        aiModels.value = result.value
+      } else {
+        switch (result.code) {
+          case 'unauthorized':
+          case 'forbidden':
+            aiModelsError.value = 'auth'
+            break
+          case 'invalidResponse':
+            aiModelsError.value = 'invalidResponse'
+            break
+          case 'networkOrCors':
+            aiModelsError.value = 'network'
+            break
+          default:
+            aiModelsError.value = 'http'
         }
-
-        const models = parseModelsResponse(await response.json())
-        if (signal.aborted) return
-        if (models) aiModels.value = models
-        else aiModelsError.value = 'invalidResponse'
-      } catch (error) {
-        if (!signal.aborted) {
-          aiModelsError.value = error instanceof SyntaxError ? 'invalidResponse' : 'network'
-        }
-      } finally {
-        if (!signal.aborted) loadingAiModels.value = false
       }
     },
     500,
@@ -299,22 +362,6 @@
     selectedAiModel.value = model
   }
 
-  // Reset AI config when provider changed
-  watch(
-    () => config.value.ai.provider,
-    () => {
-      if (isServerMode.value) return
-      config.value.ai.apiKey = ''
-      config.value.ai.apiBase = ''
-      config.value.ai.protocol = 'auto'
-      config.value.ai.model =
-        config.value.ai.provider === 'openai-compatible' ? DEFAULT_AI_MODEL : ''
-      config.value.ai.contextSize = undefined
-      config.value.ai.maxOutputTokens = undefined
-      config.value.ai.reasoningEffort = undefined
-      config.value.ai.temperature = undefined
-    },
-  )
   // Invalidate the previous request immediately; debounce only the next fetch.
   watch(
     [
@@ -336,22 +383,100 @@
         return
       }
 
-      const request = new AbortController()
+      const request = (autoAiModelsRequest = new AbortController())
       onCleanup(() => request.abort())
       loadingAiModels.value = true
       void debouncedListAiModels(url, apiKey, request.signal)
     },
     { immediate: true },
   )
-  // Reset web search config when provider changed
+  type ConnectionTestState = {
+    controller?: AbortController
+    result?: ConnectionTestFailure | { code: 'aiSuccess' | 'searchSuccess' }
+  }
+  const connectionTests = reactive<Record<ConfigManagerSection, ConnectionTestState>>({
+    ai: {},
+    'web-search': {},
+  })
+  const [DefineProbeControls, ReuseProbeControls] = createReusableTemplate<{
+    section: ConfigManagerSection
+    test: ConnectionTestState
+  }>()
+  const searchTestHintId = useId()
+
+  function connectionTestMessage(result: NonNullable<ConnectionTestState['result']>) {
+    const key = `settings.connectionTest.${result.code}`
+    return result.code === 'httpError' ? t(key, { status: result.status }) : t(key)
+  }
+
+  function resetConnectionTest(section: ConfigManagerSection, cancelled = false) {
+    const test = connectionTests[section]
+    test.controller?.abort()
+    test.controller = undefined
+    test.result = cancelled ? { code: 'cancelled' } : undefined
+  }
+
+  async function testConnection(section: ConfigManagerSection) {
+    const test = connectionTests[section]
+    if (!showModal.value || isServerMode.value || test.controller) return
+    const controller = new AbortController()
+    test.controller = controller
+    test.result = undefined
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)])
+
+    // The explicit AI check takes over the same request used by model discovery.
+    if (section === 'ai') {
+      autoAiModelsRequest?.abort()
+      loadingAiModels.value = false
+    }
+    const result =
+      section === 'ai'
+        ? await testAiConnection(config.value.ai, signal)
+        : await testSearchConnection(config.value.webSearch, signal)
+    if (test.controller !== controller) return
+    test.controller = undefined
+    if (!result.ok) {
+      test.result = result
+      return
+    }
+
+    if (Array.isArray(result.value)) {
+      aiModels.value = result.value
+      aiModelsError.value = undefined
+    }
+    test.result = { code: section === 'ai' ? 'aiSuccess' : 'searchSuccess' }
+  }
+
   watch(
-    () => config.value.webSearch.provider,
-    () => {
-      if (isServerMode.value) return
-      config.value.webSearch.apiKey = ''
-      config.value.webSearch.apiBase = ''
-    },
+    () => config.value.ai,
+    () => resetConnectionTest('ai'),
+    { deep: true, flush: 'sync' },
   )
+  watch(
+    () => config.value.webSearch,
+    () => resetConnectionTest('web-search'),
+    { deep: true, flush: 'sync' },
+  )
+  watch(
+    showModal,
+    (open) => {
+      if (open) {
+        const section = configManagerSection.value
+        if (section && !activeSections.value.includes(section)) activeSections.value.push(section)
+        return
+      }
+      resetConnectionTest('ai')
+      resetConnectionTest('web-search')
+      configManagerSection.value = undefined
+      attemptedSave.value = false
+    },
+    { flush: 'sync' },
+  )
+
+  onBeforeUnmount(() => {
+    resetConnectionTest('ai')
+    resetConnectionTest('web-search')
+  })
 
   defineExpose({
     show() {
@@ -362,13 +487,67 @@
 
 <template>
   <div class="contents">
+    <DefineProbeControls v-slot="{ section, test }">
+      <div class="flex flex-col gap-2 pt-1">
+        <div class="flex flex-wrap gap-2">
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-plug"
+            :aria-describedby="section === 'web-search' ? searchTestHintId : undefined"
+            :loading="!!test.controller"
+            @click="testConnection(section)"
+          >
+            {{ $t('settings.connectionTest.button') }}
+          </UButton>
+          <UButton
+            v-if="test.controller"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            @click="resetConnectionTest(section, true)"
+          >
+            {{ $t('settings.connectionTest.cancel') }}
+          </UButton>
+        </div>
+        <p
+          v-if="section === 'web-search'"
+          :id="searchTestHintId"
+          class="text-xs text-[var(--ws-ink-muted)]"
+        >
+          {{ $t('settings.connectionTest.searchQuotaHint') }}
+        </p>
+        <div role="status" class="text-xs">
+          <p v-if="test.controller">{{ $t('settings.connectionTest.testing') }}</p>
+          <p v-else-if="test.result">{{ connectionTestMessage(test.result) }}</p>
+        </div>
+      </div>
+    </DefineProbeControls>
     <USlideover
       v-model:open="showModal"
       side="right"
       :title="$t('settings.title')"
       :ui="{ content: 'max-w-md' }"
+      @after:enter="focusRequestedSection"
     >
       <template #body>
+        <ul
+          v-if="!isServerMode"
+          class="mb-4 flex flex-wrap gap-2"
+          :aria-label="$t('workspace.empty.readiness.title')"
+        >
+          <li v-for="item in readiness" :key="item.section">
+            <UBadge
+              :color="item.ready ? 'success' : 'warning'"
+              :icon="item.ready ? 'i-lucide-check' : 'i-lucide-x'"
+              variant="soft"
+            >
+              {{ item.label }} ·
+              {{ $t(item.ready ? 'settings.readiness.ready' : 'settings.readiness.incomplete') }}
+            </UBadge>
+          </li>
+        </ul>
         <UAccordion v-model="activeSections" type="multiple" :items="settingSections" collapsible>
           <!-- AI provider -->
           <template #ai>
@@ -402,10 +581,13 @@
                   </UButton>
                 </template>
                 <USelect
-                  v-model="config.ai.provider"
+                  ref="aiProviderSelect"
+                  :model-value="config.ai.provider"
+                  :aria-label="$t('settings.ai.provider')"
                   class="w-full"
                   :items="aiProviderOptions"
                   :disabled="isServerMode"
+                  @update:model-value="configStore.selectAiProvider"
                 />
               </UFormField>
               <UFormField :label="$t('settings.ai.apiKey')" :required="aiApiKeyRequired">
@@ -507,6 +689,7 @@
                 />
                 tokens
               </UFormField>
+              <ReuseProbeControls v-if="!isServerMode" section="ai" :test="connectionTests.ai" />
               <UFormField :label="$t('settings.ai.maxOutputTokens')">
                 <template #help>
                   {{ $t('settings.ai.maxOutputTokensHelp') }}
@@ -544,10 +727,13 @@
                   </i18n-t>
                 </template>
                 <USelect
-                  v-model="config.webSearch.provider"
+                  ref="searchProviderSelect"
+                  :model-value="config.webSearch.provider"
+                  :aria-label="$t('settings.webSearch.provider')"
                   class="w-full"
                   :items="webSearchProviderOptions"
                   :disabled="isServerMode"
+                  @update:model-value="configStore.selectWebSearchProvider"
                 />
               </UFormField>
               <UFormField
@@ -652,6 +838,11 @@
                   />
                 </UFormField>
               </template>
+              <ReuseProbeControls
+                v-if="!isServerMode"
+                section="web-search"
+                :test="connectionTests['web-search']"
+              />
             </div>
           </template>
         </UAccordion>
@@ -659,15 +850,15 @@
 
       <template #footer>
         <div class="flex items-center justify-between gap-2 w-full">
-          <p class="text-sm text-[var(--ws-ink-muted)]">
-            {{ isServerMode ? $t('serverMode.configNotice') : $t('settings.disclaimer') }}
-          </p>
-          <UButton
-            v-if="!isServerMode"
-            color="primary"
-            icon="i-lucide-check"
-            @click="showModal = false"
-          >
+          <div class="text-sm text-[var(--ws-ink-muted)]">
+            <p>{{ isServerMode ? $t('serverMode.configNotice') : $t('settings.disclaimer') }}</p>
+            <div role="status">
+              <p v-if="attemptedSave && firstIncompleteSection" class="text-warning">
+                {{ $t('settings.readiness.saveIncomplete') }}
+              </p>
+            </div>
+          </div>
+          <UButton v-if="!isServerMode" color="primary" icon="i-lucide-check" @click="saveSettings">
             {{ $t('settings.save') }}
           </UButton>
         </div>

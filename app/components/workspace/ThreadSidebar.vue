@@ -1,12 +1,13 @@
 <script setup lang="ts">
   import { createReusableTemplate } from '@vueuse/core'
   import type { ThreadStatus } from '~~/shared/types/agent-thread'
-  import type { ThreadSummary } from '~/stores/threads'
+  import { normalizeThreadSearch, type ThreadSummary } from '~/stores/threads'
   import {
     activateThreadDelete,
     cancelThreadDelete,
     type ThreadDeleteState,
   } from '~/utils/thread-delete-confirm'
+  import { THREAD_LIMIT } from '~/utils/thread-storage'
 
   const props = defineProps<{ inline: boolean }>()
   const open = defineModel<boolean>('open', { required: true })
@@ -14,13 +15,14 @@
   const store = useThreadsStore()
   const configStore = useConfigStore()
   const { version } = useRuntimeConfig().public
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const toast = useToast()
   const filter = ref('')
   const importing = ref(false)
   const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
   const threadList = useTemplateRef<HTMLElement>('threadList')
   const searchInput = useTemplateRef<{ inputRef: HTMLInputElement }>('searchInput')
+  const renameInput = useTemplateRef<HTMLInputElement[]>('renameInput')
   const createButton = useTemplateRef<HTMLButtonElement>('createButton')
   const [DefineSidebar, SidebarContent] = createReusableTemplate()
   const deleteState = shallowRef<ThreadDeleteState>()
@@ -28,6 +30,9 @@
     deleteState.value?.phase === 'armed' ? deleteState.value.id : undefined,
   )
   const deletedTitle = ref<string>()
+  const renameId = ref<string>()
+  const renameDraft = ref('')
+  const savingRename = ref(false)
   let deleteFocus:
     | {
         button: HTMLButtonElement
@@ -57,10 +62,13 @@
       last7Days: [],
       older: [],
     }
-    const query = filter.value.trim().toLocaleLowerCase(locale.value)
+    const query = normalizeThreadSearch(filter.value)
     for (const thread of store.threads) {
-      const title = thread.title || t('workspace.topbar.newThreadTitle')
-      if (!title.toLocaleLowerCase(locale.value).includes(query)) continue
+      if (
+        !thread.searchIndex.includes(query) &&
+        (thread.title || !normalizeThreadSearch(threadTitle(thread)).includes(query))
+      )
+        continue
       const updated = new Date(thread.updatedAt)
       if (updated >= today) groups.today.push(thread)
       else if (updated >= yesterday) groups.yesterday.push(thread)
@@ -70,6 +78,10 @@
     return Object.entries(groups).filter(([, threads]) => threads.length)
   })
   const visibleThreads = computed(() => groups.value.flatMap(([, threads]) => threads))
+  const noSearchMatches = computed(
+    () => store.threads.length > 0 && !!filter.value.trim() && !visibleThreads.value.length,
+  )
+  const threadCount = computed(() => store.threads.length)
 
   const needsConfig = computed(() => !configStore.isServerMode && !configStore.isConfigValid)
 
@@ -86,6 +98,93 @@
   function threadTitle(thread: ThreadSummary) {
     return thread.title || t('workspace.topbar.newThreadTitle')
   }
+
+  async function clearSearch() {
+    filter.value = ''
+    await nextTick()
+    searchInput.value?.inputRef?.focus()
+  }
+
+  function canRename(thread: ThreadSummary) {
+    return thread.status !== 'running' || store.isOwnedByCurrentTab(thread.id)
+  }
+
+  async function startRename(thread: ThreadSummary) {
+    if (savingRename.value || !canRename(thread)) return
+    cancelDelete()
+    renameDraft.value = thread.title
+    renameId.value = thread.id
+    await nextTick()
+    const input = renameInput.value?.[0]
+    input?.focus()
+    input?.select()
+  }
+
+  async function closeRename() {
+    const id = renameId.value
+    renameId.value = undefined
+    await nextTick()
+    if (!open.value || document.activeElement !== document.body) return
+    const button = [
+      ...(threadList.value?.querySelectorAll<HTMLButtonElement>('[data-thread-rename]') ?? []),
+    ].find((item) => item.dataset.threadRename === id)
+    if (button && !button.disabled) button.focus()
+    else searchInput.value?.inputRef?.focus()
+  }
+
+  async function saveRename(thread: ThreadSummary) {
+    const title = renameDraft.value.trim()
+    if (!title || savingRename.value || !canRename(thread)) return
+    savingRename.value = true
+    try {
+      if (await store.renameThread(thread.id, title)) await closeRename()
+      else toast.add({ title: t('workspace.sidebar.renameFailed'), color: 'error' })
+    } finally {
+      savingRename.value = false
+    }
+  }
+
+  let capacityWarningLevel = 0
+  watch(
+    () => (store.isHydrated ? threadCount.value : 0),
+    (count) => {
+      const level = count >= THREAD_LIMIT ? 2 : count >= THREAD_LIMIT - 10 ? 1 : 0
+      if (!level) capacityWarningLevel = 0
+      if (level <= capacityWarningLevel) return
+      capacityWarningLevel = level
+      toast.add({
+        title: t(
+          level === 2 ? 'workspace.sidebar.backupAtLimit' : 'workspace.sidebar.backupNearLimit',
+          { count, limit: THREAD_LIMIT },
+        ),
+        color: 'warning',
+        actions: [
+          {
+            label: t('workspace.sidebar.exportAll'),
+            onClick: () => store.exportAllThreadsJson(),
+          },
+        ],
+      })
+    },
+    { immediate: true },
+  )
+  watch(
+    () => store.evictionNotice,
+    (notice) => {
+      if (!notice) return
+      toast.add({
+        title: t('workspace.sidebar.backupEviction', { count: notice.count }),
+        color: 'warning',
+        actions: [
+          {
+            label: t('workspace.sidebar.exportAll'),
+            onClick: () => store.exportAllThreadsJson(notice.snapshot),
+          },
+        ],
+      })
+      store.acknowledgeEviction()
+    },
+  )
 
   function cancelDelete() {
     deleteState.value = cancelThreadDelete(deleteState.value)
@@ -105,6 +204,7 @@
     [open, () => props.inline],
     () => {
       cancelDelete()
+      renameId.value = undefined
       deletedTitle.value = undefined
       deleteFocus = undefined
     },
@@ -115,6 +215,8 @@
     visibleThreads,
     (threads) => {
       if (armedId.value && !threads.some(({ id }) => id === armedId.value)) cancelDelete()
+      if (renameId.value && !savingRename.value && !threads.some(({ id }) => id === renameId.value))
+        void closeRename()
       if (!deleteFocus || deleteFocus.button.isConnected) return
       const { neighbors, wasActive } = deleteFocus
       deleteFocus = undefined
@@ -298,7 +400,42 @@
                 'is-confirming': thread.id === armedId,
               }"
             >
+              <form
+                v-if="renameId === thread.id"
+                class="flex min-w-0 flex-1 items-center gap-0.5 px-1"
+                @submit.prevent="saveRename(thread)"
+              >
+                <input
+                  ref="renameInput"
+                  v-model="renameDraft"
+                  class="min-w-0 flex-1 rounded-md bg-[var(--ws-surface)] px-1.5 py-1 text-xs focus-visible:outline-2 focus-visible:outline-[var(--ws-accent-run)]"
+                  :aria-label="$t('workspace.sidebar.renameThread', { title: threadTitle(thread) })"
+                  :readonly="savingRename || !canRename(thread)"
+                  @keydown.esc.stop.prevent="!$event.isComposing && !savingRename && closeRename()"
+                />
+                <UButton
+                  type="submit"
+                  icon="i-lucide-check"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :aria-label="$t('settings.save')"
+                  :disabled="!renameDraft.trim() || !canRename(thread)"
+                  :loading="savingRename"
+                />
+                <UButton
+                  type="button"
+                  icon="i-lucide-x"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :aria-label="$t('common.cancel')"
+                  :disabled="savingRename"
+                  @click="closeRename"
+                />
+              </form>
               <button
+                v-else
                 type="button"
                 class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px]"
                 :class="
@@ -323,12 +460,27 @@
                 }}</span>
               </button>
               <span
-                v-if="thread.reportVersionCount > 1"
+                v-if="renameId !== thread.id && thread.reportVersionCount > 1"
                 class="thread-versions hidden pr-2 font-mono text-[11px] text-[var(--ws-ink-muted)]"
               >
                 v{{ thread.reportVersionCount }}
               </span>
-              <div class="thread-actions flex shrink-0 items-center gap-0.5 pr-1">
+              <div
+                v-if="renameId !== thread.id"
+                class="thread-actions flex shrink-0 items-center gap-0.5 pr-1"
+              >
+                <UButton
+                  icon="i-lucide-pencil"
+                  size="xs"
+                  variant="ghost"
+                  color="neutral"
+                  square
+                  :data-thread-rename="thread.id"
+                  :aria-label="$t('workspace.sidebar.renameThread', { title: threadTitle(thread) })"
+                  :title="$t('workspace.sidebar.renameThread', { title: threadTitle(thread) })"
+                  :disabled="!canRename(thread)"
+                  @click="startRename(thread)"
+                />
                 <UButton
                   icon="i-lucide-download"
                   size="xs"
@@ -374,8 +526,17 @@
             </li>
           </ul>
         </template>
+        <div
+          v-if="store.isHydrated && noSearchMatches"
+          class="flex flex-col items-center gap-2 py-10 text-xs text-[var(--ws-ink-muted)]"
+        >
+          <p role="status">{{ $t('workspace.sidebar.noMatches') }}</p>
+          <UButton size="xs" color="neutral" variant="soft" @click="clearSearch">
+            {{ $t('workspace.sidebar.clearSearch') }}
+          </UButton>
+        </div>
         <p
-          v-if="store.isHydrated && !groups.length"
+          v-else-if="store.isHydrated && !threadCount"
           class="py-10 text-center text-xs text-[var(--ws-ink-muted)]"
         >
           {{ $t('workspace.sidebar.empty') }}
@@ -383,6 +544,16 @@
       </nav>
 
       <footer class="flex shrink-0 flex-col gap-1.5 border-t border-[var(--ws-border)] p-2.5">
+        <UButton
+          icon="i-lucide-download"
+          size="xs"
+          variant="ghost"
+          color="neutral"
+          :disabled="!store.isHydrated || !threadCount"
+          @click="store.exportAllThreadsJson()"
+        >
+          {{ $t('workspace.sidebar.exportAll') }}
+        </UButton>
         <div
           class="flex items-center justify-between gap-1 px-1.5 py-1 text-[11px] text-[var(--ws-ink-muted)]"
         >

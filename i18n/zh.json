@@ -19,6 +19,31 @@
     "title": "设置",
     "disclaimer": "所有设置本地保存",
     "save": "保存",
+    "readiness": {
+      "ready": "已就绪",
+      "incomplete": "待配置",
+      "saveIncomplete": "设置已保存在此浏览器。完成两项配置后即可开始研究。"
+    },
+    "connectionTest": {
+      "button": "测试连接",
+      "cancel": "取消测试",
+      "testing": "正在测试连接…",
+      "cancelled": "测试已取消。",
+      "aiSuccess": "已连接模型列表接口。未测试模型生成。",
+      "searchSuccess": "搜索接口已接受测试查询。",
+      "searchQuotaHint": "可能消耗一次普通搜索额度。",
+      "missingFields": "请先填写连接所需的必填项。",
+      "invalidBase": "请输入有效的 HTTP 或 HTTPS API 地址。",
+      "unauthorized": "服务商拒绝了 API 密钥，请检查密钥是否正确、仍然有效。",
+      "paymentRequired": "请检查服务商账户的余额、账单状态或剩余额度。",
+      "forbidden": "访问被拒绝，请检查密钥权限和服务商限制。",
+      "rateLimited": "请求已被服务商限流，请稍后重试。",
+      "networkOrCors": "无法连接服务商。请检查网络，以及该地址是否允许浏览器直连（CORS）。",
+      "timeout": "等待服务商响应超时。",
+      "unsupported": "此接口不支持这种连接测试。",
+      "invalidResponse": "服务商返回了无法识别的响应，请检查 API 地址。",
+      "httpError": "服务商返回 HTTP {status}，请检查 API 地址和服务状态。"
+    },
     "ai": {
       "provider": "AI 服务",
       "apiKey": "API 密钥",
@@ -408,7 +433,9 @@
     },
     "topbar": {
       "toggleSidebar": "切换历史侧栏",
-      "newThreadTitle": "新研究"
+      "newThreadTitle": "新研究",
+      "reportReady": "报告已就绪",
+      "reportVersion": "报告 v{version}"
     },
     "tabs": {
       "chat": "对话",
@@ -418,8 +445,16 @@
     },
     "sidebar": {
       "newResearch": "新建研究",
-      "searchPlaceholder": "筛选历史研究…",
+      "searchPlaceholder": "搜索研究标题和内容…",
       "empty": "暂无历史研究线程",
+      "noMatches": "没有匹配的研究记录。",
+      "clearSearch": "清空搜索",
+      "renameThread": "重命名「{title}」",
+      "renameFailed": "无法重命名这条研究记录。",
+      "exportAll": "导出全部研究",
+      "backupNearLimit": "已保存 {count} 条研究记录，上限为 {limit} 条。可以导出备份。",
+      "backupAtLimit": "已达到 {limit} 条研究记录的上限。可导出备份以保留副本。",
+      "backupEviction": "已移除 {count} 条较早的研究记录以腾出空间。",
       "deleteThread": "删除「{title}」",
       "confirmDelete": "确认删除",
       "confirmDeleteLabel": "确认删除「{title}」",
@@ -437,7 +472,32 @@
     "empty": {
       "heading": "今天想深入研究什么？",
       "subtitle": "自主规划检索、对照原文逐字核验结论；研究途中随时纠偏，完成后自由追问与修订报告。",
-      "configureNow": "前往配置"
+      "configureNow": "前往配置",
+      "readiness": {
+        "title": "开始研究前，请完成两项配置",
+        "configureAi": "配置 AI 模型",
+        "configureSearch": "配置联网搜索"
+      },
+      "hosted": {
+        "summary": "服务端托管 · 模型：{model} · 搜索源：{searchProvider}",
+        "checking": "正在检查访问权限…",
+        "locked": "待解锁",
+        "unlocked": "已解锁",
+        "notRequired": "无需密码",
+        "unknown": "暂无法确认访问权限"
+      }
+    },
+    "remoteRun": {
+      "banner": "此研究正在另一个浏览器标签页中运行。",
+      "stopPending": "正在请求另一个浏览器标签页停止研究…",
+      "stopUnavailable": "无法向另一个浏览器标签页发出停止请求，研究可能仍在该标签页运行。",
+      "stopTimeout": "另一个浏览器标签页未及时确认停止，研究可能仍在该标签页运行。"
+    },
+    "config": {
+      "missingAiKey": "请先填写 AI 服务的 API 密钥，再开始研究。",
+      "missingSearchKey": "请先填写搜索服务的 API 密钥，再开始研究。",
+      "missingBothKeys": "请先填写 AI 和搜索服务的 API 密钥，再开始研究。",
+      "invalidSetup": "请先完成 AI 和搜索配置，再开始研究。"
     },
     "checkpoint": {
       "banner": "上次研究尚未完成，已保留 {count} 条核验证据。",
@@ -487,6 +547,7 @@
     "steering": {
       "queuedCount": "已排队 {count} 条 · 当前步骤完成后注入",
       "interruptNow": "立即打断并采纳",
+      "interruptItemNow": "立即打断并采纳这条指令",
       "edit": "编辑",
       "remove": "移除",
       "save": "保存纠偏指令"
@@ -499,6 +560,7 @@
       "queue": "排队",
       "stop": "停止",
       "budgetLabel": "研究深度",
+      "budgetExhausted": "研究预算已用完。",
       "presetBudget": "{maxSearches} 次搜索 · {maxReads} 篇精读",
       "presetHints": {
         "auto": "按问题复杂度自动调节深度",

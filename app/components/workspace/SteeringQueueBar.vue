@@ -103,6 +103,16 @@
           >
           <button
             type="button"
+            class="inline-flex text-[var(--ws-accent-pending)] hover:text-[var(--ws-ink)] focus-visible:outline-2 focus-visible:outline-[var(--ws-accent-run)] disabled:opacity-40"
+            :aria-label="$t('workspace.steering.interruptItemNow')"
+            :title="$t('workspace.steering.interruptItemNow')"
+            :disabled="disabled"
+            @click="emit('interrupt-and-steer', item.id)"
+          >
+            <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             class="inline-flex text-[var(--ws-ink-secondary)] hover:text-[var(--ws-ink)]"
             :aria-label="$t('workspace.steering.edit')"
             :title="$t('workspace.steering.edit')"

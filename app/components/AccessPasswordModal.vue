@@ -1,5 +1,6 @@
 <script setup lang="ts">
   const { password, promptOpen, checkAccess } = useAccessPassword()
+  const { serverAccessStatus } = storeToRefs(useConfigStore())
   const { t } = useI18n()
   const toast = useToast()
 
@@ -11,13 +12,15 @@
     if (!candidate.value || checking.value) return
     checking.value = true
     error.value = ''
+    const submittedPassword = candidate.value
     try {
-      const status = await checkAccess(candidate.value)
+      const status = await checkAccess(submittedPassword)
       if (!status.authorized) {
         error.value = t('accessPassword.invalid')
         return
       }
-      password.value = candidate.value
+      password.value = submittedPassword
+      serverAccessStatus.value = status.required ? 'unlocked' : 'notRequired'
       promptOpen.value = false
       toast.add({ title: t('accessPassword.success'), color: 'success' })
     } catch (e) {
@@ -27,19 +30,28 @@
     }
   }
 
-  watch(promptOpen, (open) => {
-    if (!open) return
-    candidate.value = password.value
-    error.value = ''
-  })
+  watch(
+    promptOpen,
+    (open) => {
+      if (!open) return
+      serverAccessStatus.value = 'locked'
+      candidate.value = password.value
+      error.value = ''
+    },
+    { immediate: true, flush: 'sync' },
+  )
 
   onMounted(async () => {
+    if (promptOpen.value) return
+    serverAccessStatus.value = 'checking'
     try {
       const status = await checkAccess()
+      // A newer 401 or password submission may have already changed the status.
+      if (serverAccessStatus.value !== 'checking') return
       if (!status.authorized) promptOpen.value = true
-    } catch (e) {
-      // Requests will surface the failure; the prompt reopens on HTTP 401.
-      console.error('Failed to check access password status', e)
+      else serverAccessStatus.value = status.required ? 'unlocked' : 'notRequired'
+    } catch {
+      if (serverAccessStatus.value === 'checking') serverAccessStatus.value = 'unknown'
     }
   })
 </script>
@@ -47,6 +59,8 @@
 <template>
   <UModal
     v-model:open="promptOpen"
+    :dismissible="false"
+    :close="false"
     :title="$t('accessPassword.title')"
     :description="$t('accessPassword.description')"
   >
@@ -57,6 +71,7 @@
             v-model="candidate"
             class="w-full"
             autofocus
+            :disabled="checking"
             :placeholder="$t('accessPassword.label')"
           />
         </UFormField>

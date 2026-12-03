@@ -14,10 +14,10 @@
 
   const store = useThreadsStore()
   const config = useConfigStore()
-  const harness = useAgentHarness()
-  const { activeThread: thread, auditedSources, streamingReportMarkdown, isRunning } = harness
   const { t, availableLocales } = useI18n()
   const toast = useToast()
+  const harness = useAgentHarness((title) => toast.add({ title, color: 'warning' }))
+  const { activeThread: thread, auditedSources, streamingReportMarkdown, isRunning } = harness
   const desktop = useMediaQuery('(min-width: 1280px)', { ssrWidth: 1024 })
   const splitView = useMediaQuery('(min-width: 1024px)', { ssrWidth: 1024 })
   const mobile = computed(() => !splitView.value)
@@ -37,6 +37,11 @@
   const emptyGraph: ResearchGraphSnapshot = { nodes: [], edges: [] }
   const graph = computed(() => thread.value?.graph ?? emptyGraph)
   const reports = computed(() => thread.value?.reports ?? [])
+  const reportVersion = computed(
+    () =>
+      (reports.value.find(({ id }) => id === thread.value?.activeReportId) ?? reports.value.at(-1))
+        ?.version,
+  )
   const learnings = computed(() => thread.value?.blackboard.learnings ?? [])
   const hasArtifacts = computed(() =>
     Boolean(
@@ -336,6 +341,11 @@
     }
   }
 
+  const artifactShortcuts: Partial<Record<string, ArtifactTab>> = {
+    Digit1: 'report',
+    Digit2: 'graph',
+    Digit3: 'sources',
+  }
   useEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing || config.showConfigManager) return
     if (
@@ -350,6 +360,26 @@
       if (evidenceOpen.value && !mobile.value) evidenceOpen.value = false
       else if (!evidenceOpen.value && showArtifactPane.value && activeTab.value === 'graph')
         selectNode(undefined)
+    } else if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.repeat
+    ) {
+      const target = event.composedPath()[0]
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))
+      )
+        return
+      const tab = artifactShortcuts[event.code]
+      if (event.code === 'KeyB') sidebarOpen.value = !sidebarOpen.value
+      else if (event.code === 'Comma') {
+        sidebarOverlayOpen.value = false
+        config.showConfigManager = true
+      } else if (tab) showArtifact(tab)
+      else return
+      event.preventDefault()
     }
   })
 </script>
@@ -366,6 +396,8 @@
       :graph-node-count="graph.nodes.length"
       :source-count="auditedSources.length"
       :has-artifacts="hasArtifacts"
+      :report-count="reports.length"
+      :report-version="reportVersion"
       @toggle-sidebar="sidebarOpen = !sidebarOpen"
       @update:active-tab="showArtifact"
     />

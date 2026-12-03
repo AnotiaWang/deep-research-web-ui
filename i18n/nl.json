@@ -19,6 +19,31 @@
     "title": "Instellingen",
     "disclaimer": "Instellingen zijn lokaal opgeslagen in de browser.",
     "save": "Opslaan",
+    "readiness": {
+      "ready": "Gereed",
+      "incomplete": "Instellen vereist",
+      "saveIncomplete": "Uw instellingen zijn opgeslagen in deze browser. Rond beide stappen af voordat u begint met onderzoeken."
+    },
+    "connectionTest": {
+      "button": "Verbinding testen",
+      "cancel": "Test annuleren",
+      "testing": "Verbinding testen…",
+      "cancelled": "Test geannuleerd.",
+      "aiSuccess": "De modellenlijst is bereikbaar. Het genereren van antwoorden is niet getest.",
+      "searchSuccess": "De zoek-API heeft de testopdracht geaccepteerd.",
+      "searchQuotaHint": "Dit kan één gewone zoekopdracht van uw tegoed kosten.",
+      "missingFields": "Vul eerst de vereiste verbindingsgegevens in.",
+      "invalidBase": "Voer een geldig HTTP- of HTTPS-adres voor de API in.",
+      "unauthorized": "De aanbieder heeft de API-sleutel geweigerd. Controleer of de sleutel klopt en nog geldig is.",
+      "paymentRequired": "Controleer uw saldo, facturatie of resterende tegoed bij de aanbieder.",
+      "forbidden": "Toegang geweigerd. Controleer de rechten van uw API-sleutel en de beperkingen van de aanbieder.",
+      "rateLimited": "De aanbieder beperkt het aantal verzoeken. Probeer het later opnieuw.",
+      "networkOrCors": "De aanbieder is niet bereikbaar. Controleer uw verbinding en of de API toegang vanuit de browser toestaat (CORS).",
+      "timeout": "De aanbieder heeft niet op tijd gereageerd.",
+      "unsupported": "Dit API-adres ondersteunt deze verbindingstest niet.",
+      "invalidResponse": "De aanbieder gaf een onverwacht antwoord. Controleer het API-adres.",
+      "httpError": "De aanbieder gaf HTTP {status} terug. Controleer het API-adres en de status van de dienst."
+    },
     "ai": {
       "provider": "AI Provider",
       "apiKey": "API sleutel",
@@ -408,7 +433,9 @@
     },
     "topbar": {
       "toggleSidebar": "Geschiedeniszijbalk wisselen",
-      "newThreadTitle": "Nieuw onderzoek"
+      "newThreadTitle": "Nieuw onderzoek",
+      "reportReady": "Rapport gereed",
+      "reportVersion": "Rapport v{version}"
     },
     "tabs": {
       "chat": "Gesprek",
@@ -418,8 +445,16 @@
     },
     "sidebar": {
       "newResearch": "Nieuw onderzoek",
-      "searchPlaceholder": "Gesprekken filteren…",
+      "searchPlaceholder": "Zoeken in titels en inhoud van onderzoeken…",
       "empty": "Nog geen onderzoeksgesprekken",
+      "noMatches": "Geen onderzoeken gevonden voor deze zoekopdracht.",
+      "clearSearch": "Zoekopdracht wissen",
+      "renameThread": "‘{title}’ hernoemen",
+      "renameFailed": "Dit onderzoek kon niet worden hernoemd.",
+      "exportAll": "Alle onderzoeken exporteren",
+      "backupNearLimit": "Er zijn {count} van de maximaal {limit} onderzoeken opgeslagen. U kunt een back-up exporteren.",
+      "backupAtLimit": "De limiet van {limit} onderzoeken is bereikt. Exporteer een back-up om een kopie te bewaren.",
+      "backupEviction": "Er zijn {count} oudere onderzoeken verwijderd om ruimte vrij te maken.",
       "deleteThread": "‘{title}’ verwijderen",
       "confirmDelete": "Verwijderen?",
       "confirmDeleteLabel": "Verwijderen? Bevestig voor ‘{title}’",
@@ -437,7 +472,32 @@
     "empty": {
       "heading": "Wat wilt u onderzoeken?",
       "subtitle": "Zelfstandig zoeken met woordelijke bronverificatie. Stuur tussentijds bij of stel vervolgvragen om het rapport aan te passen.",
-      "configureNow": "Instellen"
+      "configureNow": "Instellen",
+      "readiness": {
+        "title": "Instellen voordat u begint",
+        "configureAi": "AI-model instellen",
+        "configureSearch": "Webzoekfunctie instellen"
+      },
+      "hosted": {
+        "summary": "Serverbeheer · Model: {model} · Zoekdienst: {searchProvider}",
+        "checking": "Toegang controleren…",
+        "locked": "Vergrendeld",
+        "unlocked": "Ontgrendeld",
+        "notRequired": "Geen wachtwoord vereist",
+        "unknown": "Toegang kon niet worden gecontroleerd"
+      }
+    },
+    "remoteRun": {
+      "banner": "Dit onderzoek loopt in een ander browsertabblad.",
+      "stopPending": "Het andere browsertabblad vragen om het onderzoek te stoppen…",
+      "stopUnavailable": "Het stopverzoek kon niet naar het andere browsertabblad worden gestuurd. Het onderzoek loopt daar mogelijk nog.",
+      "stopTimeout": "Het andere browsertabblad heeft het stoppen niet op tijd bevestigd. Het onderzoek loopt daar mogelijk nog."
+    },
+    "config": {
+      "missingAiKey": "Voeg een API-sleutel voor de AI-aanbieder toe voordat u begint.",
+      "missingSearchKey": "Voeg een API-sleutel voor de zoekaanbieder toe voordat u begint.",
+      "missingBothKeys": "Voeg API-sleutels toe voor zowel de AI- als de zoekaanbieder voordat u begint.",
+      "invalidSetup": "Rond de instellingen voor AI en webzoeken af voordat u begint."
     },
     "checkpoint": {
       "banner": "Het vorige onderzoek werd onderbroken. {count} geverifieerde bevindingen zijn bewaard.",
@@ -487,6 +547,7 @@
     "steering": {
       "queuedCount": "{count} in wachtrij · wordt na deze stap ingevoegd",
       "interruptNow": "Nu onderbreken en toepassen",
+      "interruptItemNow": "Nu onderbreken en deze instructie toepassen",
       "edit": "Bewerken",
       "remove": "Verwijderen",
       "save": "Instructie opslaan"
@@ -499,6 +560,7 @@
       "queue": "In wachtrij",
       "stop": "Stoppen",
       "budgetLabel": "Onderzoeksdiepte",
+      "budgetExhausted": "Het onderzoeksbudget is opgebruikt.",
       "presetBudget": "{maxSearches}× zoeken · {maxReads}× lezen",
       "presetHints": {
         "auto": "Past diepte aan op complexiteit",

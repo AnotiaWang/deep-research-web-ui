@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, onScopeDispose, ref, shallowRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef } from 'vue'
 import { createResearchBlackboard } from '~~/lib/core/research-blackboard'
 import {
   AGENT_BUDGET_PRESETS,
@@ -23,17 +23,52 @@ import {
 
 const ACTIVE_THREAD_KEY = 'v2_active_thread_id'
 const CHANNEL_NAME = 'deep-research-threads'
+const STOP_REQUEST_TIMEOUT = 4000
+const STOP_RECHECK_TIMEOUT = 1000
 
 export interface ThreadSummary {
   id: string
   title: string
+  searchIndex: string
   status: ThreadStatus
   createdAt: string
   updatedAt: string
   reportVersionCount: number
 }
 
-type ThreadNotification = { type: 'upsert' | 'delete'; threadId: string; senderId: string }
+export function normalizeThreadSearch(text: string) {
+  return text.normalize('NFKC').trim().toLowerCase()
+}
+
+export function createThreadSearchIndex(
+  thread: Pick<ResearchThread, 'title' | 'messages' | 'blackboard' | 'reports'>,
+): string {
+  const first = thread.messages.find((message) => message.role === 'user')
+  const opening = first?.content.trim() || thread.blackboard.rootQuery.trim()
+  const firstSentence = opening.split(/[。！？!?]|[.．](?=\s|$)|[\r\n]/u, 1)[0] ?? ''
+  return normalizeThreadSearch(
+    [thread.title, firstSentence, ...thread.reports.map(({ title }) => title)].join('\n'),
+  )
+}
+
+type ThreadNotification = { threadId: string; senderId: string } & (
+  | { type: 'upsert' | 'delete' }
+  | { type: 'request-stop'; requestId: string; requestedAt: number }
+  | { type: 'stop-ack'; requestId: string; recipientId: string }
+)
+type StopResult = 'done' | 'unavailable' | 'timeout'
+type PendingStop = {
+  requestId: string
+  resolve: (result: StopResult) => void
+  timer: ReturnType<typeof setTimeout>
+  phase: 'sent' | 'acknowledged' | 'checking'
+}
+type ThreadOwner = {
+  stop: () => void
+  release: () => void
+  startedAt: number
+  stopRequested?: boolean
+}
 
 export const useThreadsStore = defineStore('threads', () => {
   const records = shallowRef<ResearchThread[]>([])
@@ -44,23 +79,30 @@ export const useThreadsStore = defineStore('threads', () => {
   const activeThread = computed(() => getThread(activeThreadId.value))
   const threads = computed<ThreadSummary[]>(() =>
     records.value
-      .map(({ id, title, status, createdAt, updatedAt, reports }) => ({
-        id,
-        title,
-        status,
-        createdAt,
-        updatedAt,
-        reportVersionCount: reports.length,
-      }))
+      .map((thread) => {
+        const { id, title, status, createdAt, updatedAt, reports } = thread
+        return {
+          id,
+          title,
+          status,
+          createdAt,
+          updatedAt,
+          reportVersionCount: reports.length,
+          searchIndex: createThreadSearchIndex(thread),
+        }
+      })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
   )
-  const owners = new Map<string, { stop: () => void; release: () => void }>()
+  const owners = shallowReactive(new Map<string, ThreadOwner>())
+  const pendingStops = shallowReactive(new Map<string, PendingStop>())
   const removed = new Set<string>()
   const notificationReads = new Map<string, symbol>()
+  const evictionNotice = shallowRef<{ count: number; snapshot: readonly ResearchThread[] }>()
   let storage: ThreadStorage
   let coordinator: ThreadWriteCoordinator
   let initialization: Promise<void> | undefined
   let activeIdWrite = Promise.resolve()
+  let evictionTail = Promise.resolve()
   let channel: BroadcastChannel | undefined
   let disposed = false
   const senderId = createRuntimeId()
@@ -80,9 +122,10 @@ export const useThreadsStore = defineStore('threads', () => {
       index === -1
         ? [...records.value, thread]
         : records.value.map((record, position) => (position === index ? thread : record))
+    if (thread.status !== 'running') finishStop(thread.id, 'done')
   }
 
-  function broadcast(type: ThreadNotification['type'], threadId: string) {
+  function broadcast(type: 'upsert' | 'delete', threadId: string) {
     channel?.postMessage({ type, threadId, senderId } satisfies ThreadNotification)
   }
 
@@ -95,19 +138,56 @@ export const useThreadsStore = defineStore('threads', () => {
 
   function removeRecord(threadId: string) {
     records.value = records.value.filter(({ id }) => id !== threadId)
+    finishStop(threadId, 'done')
     if (activeThreadId.value === threadId) void saveActiveId(threads.value[0]?.id)
   }
 
   async function onNotification(event: MessageEvent<ThreadNotification>) {
-    const { type, threadId, senderId: sender } = event.data ?? {}
-    if (
-      sender === senderId ||
-      typeof threadId !== 'string' ||
-      owners.has(threadId) ||
-      removed.has(threadId)
-    )
+    const notice = event.data
+    if (!notice || typeof notice.senderId !== 'string' || notice.senderId === senderId) return
+    const { type, threadId } = notice
+    if (typeof threadId !== 'string' || removed.has(threadId)) return
+    if (type === 'request-stop') {
+      const owner = owners.get(threadId)
+      const now = crossTabTime()
+      if (
+        !owner ||
+        getThread(threadId)?.status !== 'running' ||
+        typeof notice.requestId !== 'string' ||
+        !Number.isFinite(notice.requestedAt) ||
+        notice.requestedAt < owner.startedAt ||
+        notice.requestedAt > now ||
+        now - notice.requestedAt >= STOP_REQUEST_TIMEOUT
+      )
+        return
+      stopOwnedRun(owner)
+      channel?.postMessage({
+        type: 'stop-ack',
+        threadId,
+        senderId,
+        requestId: notice.requestId,
+        recipientId: notice.senderId,
+      } satisfies ThreadNotification)
       return
-    if (type !== 'upsert' && type !== 'delete') return
+    }
+    if (type === 'stop-ack') {
+      const pending = pendingStops.get(threadId)
+      if (
+        notice.recipientId === senderId &&
+        pending &&
+        pending.requestId === notice.requestId &&
+        pending.phase === 'sent'
+      ) {
+        pending.phase = 'acknowledged'
+        clearTimeout(pending.timer)
+        pending.timer = setTimeout(
+          () => void checkStopResult(threadId, pending.requestId, 'timeout'),
+          STOP_REQUEST_TIMEOUT * 2,
+        )
+      }
+      return
+    }
+    if ((type !== 'upsert' && type !== 'delete') || owners.has(threadId)) return
     const before = getThread(threadId)
     const read = Symbol()
     notificationReads.set(threadId, read)
@@ -127,15 +207,105 @@ export const useThreadsStore = defineStore('threads', () => {
     }
   }
 
+  function finishStop(id: string, result: StopResult) {
+    const pending = pendingStops.get(id)
+    if (!pending) return
+    pendingStops.delete(id)
+    clearTimeout(pending.timer)
+    pending.resolve(result)
+  }
+
+  function crossTabTime() {
+    return performance.timeOrigin + performance.now()
+  }
+
+  function stopOwnedRun(owner: ThreadOwner) {
+    if (owner.stopRequested) return
+    owner.stopRequested = true
+    owner.stop()
+  }
+
+  async function checkStopResult(id: string, requestId: string, failure: StopResult) {
+    const pending = pendingStops.get(id)
+    if (pending?.requestId !== requestId) return
+    clearTimeout(pending.timer)
+    pending.phase = 'checking'
+    pending.timer = setTimeout(() => finishStop(id, failure), STOP_RECHECK_TIMEOUT)
+    try {
+      const before = getThread(id)
+      const stored = await storage.getThread(id)
+      if (!disposed && getThread(id) === before && !owners.has(id)) {
+        if (!stored) removeRecord(id)
+        else if (stored.status !== 'running') upsert(stored)
+        else await recoverRunningThread(id)
+      }
+    } catch (error) {
+      reportPersistenceError(error)
+    } finally {
+      if (pendingStops.get(id)?.requestId === requestId) finishStop(id, failure)
+    }
+  }
+
+  function requestThreadStop(id: string): Promise<StopResult> {
+    if (getThread(id)?.status !== 'running' || disposed) return Promise.resolve('done')
+    const owner = owners.get(id)
+    if (owner) {
+      stopOwnedRun(owner)
+      return Promise.resolve('done')
+    }
+    if (pendingStops.has(id)) return Promise.resolve('done')
+    return new Promise((resolve) => {
+      const requestId = createRuntimeId()
+      const timer = setTimeout(
+        () => void checkStopResult(id, requestId, 'timeout'),
+        STOP_REQUEST_TIMEOUT,
+      )
+      pendingStops.set(id, { requestId, resolve, timer, phase: 'sent' })
+      try {
+        if (channel) {
+          channel.postMessage({
+            type: 'request-stop',
+            threadId: id,
+            senderId,
+            requestId,
+            requestedAt: crossTabTime(),
+          } satisfies ThreadNotification)
+          return
+        }
+      } catch {
+        // A closed channel can still leave a usable IndexedDB snapshot.
+      }
+      void checkStopResult(id, requestId, 'unavailable')
+    })
+  }
+
   function onVisibilityChange() {
     if (document.visibilityState === 'hidden') void flushPending().catch(reportPersistenceError)
   }
 
-  async function withThreadLock(id: string, work: () => void | Promise<void>) {
+  async function withThreadLock<T>(id: string, work: () => T | Promise<T>) {
     const locks = storage.persistent ? globalThis.navigator?.locks : undefined
     if (!locks) return work()
-    await locks.request(`dr-thread-${id}`, { ifAvailable: true }, async (lock) => {
-      if (lock) await work()
+    return locks.request(`dr-thread-${id}`, { ifAvailable: true }, (lock) =>
+      lock ? work() : undefined,
+    )
+  }
+
+  async function recoverRunningThread(id: string) {
+    // Without Web Locks, a persisted running snapshot can still belong to another tab.
+    if (storage.persistent && !globalThis.navigator?.locks) return
+    await withThreadLock(id, async () => {
+      const before = getThread(id)
+      if (before?.status !== 'running' || owners.has(id)) return
+      const stored = await storage.getThread(id)
+      if (getThread(id) !== before) return
+      if (!stored) return removeRecord(id)
+      const recovered = normalizeInterruptedThread(stored)
+      if (recovered !== stored) {
+        await storage.putThread(recovered)
+        broadcast('upsert', id)
+      }
+      if (getThread(id) === before) upsert(recovered)
     })
   }
 
@@ -183,20 +353,7 @@ export const useThreadsStore = defineStore('threads', () => {
       await Promise.all(
         loaded
           .filter(({ status }) => status === 'running')
-          .map(({ id }) =>
-            withThreadLock(id, async () => {
-              // The running snapshot can change between listing records and acquiring its lock.
-              const stored = await storage.getThread(id)
-              if (!stored) return removeRecord(id)
-              const recovered = normalizeInterruptedThread(stored)
-              if (recovered !== stored) {
-                // Recovery writes must finish under this lock, including when storage fails.
-                await storage.putThread(recovered)
-                broadcast('upsert', id)
-              }
-              upsert(recovered)
-            }).catch(reportPersistenceError),
-          ),
+          .map(({ id }) => recoverRunningThread(id).catch(reportPersistenceError)),
       )
       const savedId = await storage.getMeta<string>(ACTIVE_THREAD_KEY).catch((error) => {
         reportPersistenceError(error)
@@ -214,7 +371,8 @@ export const useThreadsStore = defineStore('threads', () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     channel?.close()
     channel = undefined
-    for (const { stop } of owners.values()) stop()
+    for (const id of pendingStops.keys()) finishStop(id, 'done')
+    for (const owner of owners.values()) stopOwnedRun(owner)
     void flushPending().catch(reportPersistenceError)
   })
 
@@ -224,7 +382,7 @@ export const useThreadsStore = defineStore('threads', () => {
 
   function beginThreadRun(threadId: string, stop: () => void): Promise<boolean> {
     return new Promise((resolve) => {
-      void withThreadLock(threadId, () => {
+      void withThreadLock(threadId, async () => {
         const thread = getThread(threadId)
         if (
           disposed ||
@@ -234,8 +392,21 @@ export const useThreadsStore = defineStore('threads', () => {
           owners.has(threadId)
         )
           return
+        if (storage.persistent && globalThis.navigator?.locks) {
+          const stored = await storage.getThread(threadId)
+          if (disposed || removed.has(threadId) || getThread(threadId) !== thread) return
+          if (!stored) return removeRecord(threadId)
+          if (
+            stored.title !== thread.title ||
+            stored.status !== thread.status ||
+            stored.updatedAt > thread.updatedAt
+          ) {
+            upsert(stored)
+            return
+          }
+        }
         return new Promise<void>((release) => {
-          owners.set(threadId, { stop, release })
+          owners.set(threadId, { stop, release, startedAt: crossTabTime() })
           resolve(true)
         })
       }).then(
@@ -262,10 +433,14 @@ export const useThreadsStore = defineStore('threads', () => {
       (current.status === 'running' && !owners.has(snapshot.id))
     )
       return
-    const thread =
-      current.reports.length === snapshot.reports.length
-        ? { ...snapshot, activeReportId: current.activeReportId }
-        : snapshot
+    const thread = {
+      ...snapshot,
+      title: current.title || snapshot.title,
+      activeReportId:
+        current.reports.length === snapshot.reports.length
+          ? current.activeReportId
+          : snapshot.activeReportId,
+    }
     upsert(thread)
     coordinator.schedule(thread)
   }
@@ -285,21 +460,80 @@ export const useThreadsStore = defineStore('threads', () => {
     await saveActiveId(id)
   }
 
-  async function deleteThread(id: string): Promise<void> {
+  async function renameThread(id: string, title: string): Promise<boolean> {
+    const name = title.trim()
+    if (!name) return false
     await init()
+    if (!coordinator || removed.has(id)) return false
+    async function saveTitle(thread: ResearchThread) {
+      const updated = { ...thread, title: name }
+      upsert(updated)
+      await coordinator.flush(updated)
+      return !removed.has(id)
+    }
+    try {
+      const current = getThread(id)
+      if (!current) return false
+      if (owners.has(id)) return await saveTitle(current)
+      if (current.status === 'running') return false
+      return (
+        (await withThreadLock(id, async () => {
+          const stored = await storage.getThread(id)
+          const latest = getThread(id)
+          if (!stored || !latest || stored.status === 'running' || removed.has(id)) return false
+          return saveTitle(
+            latest !== current || latest.updatedAt > stored.updatedAt ? latest : stored,
+          )
+        })) ?? false
+      )
+    } catch (error) {
+      reportPersistenceError(error)
+      return false
+    }
+  }
+
+  async function deleteThread(id: string, evictOnly = false): Promise<boolean> {
+    await init()
+    if (!coordinator || !getThread(id) || removed.has(id)) return false
+    if (owners.has(id)) return evictOnly ? false : deleteRecord(id)
+    try {
+      return (
+        (await withThreadLock(id, async () => {
+          const stored = await storage.getThread(id)
+          if (stored?.status === 'running' || getThread(id)?.status === 'running') return false
+          if (evictOnly) {
+            if (id === activeThreadId.value) return false
+            if (!stored) {
+              removeRecord(id)
+              return false
+            }
+          }
+          return deleteRecord(id)
+        })) ?? false
+      )
+    } catch (error) {
+      reportPersistenceError(error)
+      return false
+    }
+  }
+
+  async function deleteRecord(id: string): Promise<boolean> {
     const thread = getThread(id)
-    if (!coordinator || !thread || (thread.status === 'running' && !owners.has(id))) return
+    if (!thread || removed.has(id)) return false
     removed.add(id)
-    owners.get(id)?.stop()
+    const owner = owners.get(id)
+    if (owner) stopOwnedRun(owner)
     removeRecord(id)
     try {
       await coordinator.delete(id)
       broadcast('delete', id)
+      return true
     } catch {
       removed.delete(id)
       const restored = normalizeInterruptedThread(thread)
       upsert(restored)
       coordinator.schedule(restored)
+      return false
     }
   }
 
@@ -309,18 +543,26 @@ export const useThreadsStore = defineStore('threads', () => {
     const persistSelection = saveActiveId(thread.id)
     await coordinator.flush(thread).catch(reportPersistenceError)
     await persistSelection
-    const excess = Math.max(0, records.value.length - THREAD_LIMIT)
-    const evicted = threads.value
-      .filter(
-        ({ id, status }) =>
-          id !== activeThreadId.value &&
-          status !== 'running' &&
-          !owners.has(id) &&
-          !removed.has(id),
-      )
-      .reverse()
-      .slice(0, excess)
-    await Promise.all(evicted.map(({ id }) => deleteThread(id)))
+    const evictions = evictionTail.then(async () => {
+      if (records.value.length <= THREAD_LIMIT) return
+      const snapshot = records.value
+      let count = 0
+      for (const candidate of [...threads.value].reverse()) {
+        if (records.value.length <= THREAD_LIMIT) break
+        const current = getThread(candidate.id)
+        if (
+          !current ||
+          current.id === activeThreadId.value ||
+          current.status === 'running' ||
+          owners.has(current.id)
+        )
+          continue
+        if (await deleteThread(current.id, true)) count++
+      }
+      if (count) evictionNotice.value = { count, snapshot }
+    })
+    evictionTail = evictions.catch(reportPersistenceError)
+    await evictionTail
     return thread
   }
 
@@ -400,13 +642,28 @@ export const useThreadsStore = defineStore('threads', () => {
 
   function exportThreadJson(id: string): void {
     const thread = getThread(id)
-    if (!thread || typeof document === 'undefined') return
+    if (thread) downloadJson(thread, `deepfolio-${id.replace(/[^a-z0-9_-]/gi, '_')}.json`)
+  }
+
+  function exportAllThreadsJson(snapshot: readonly ResearchThread[] = records.value): void {
+    downloadJson(
+      { format: 'deepfolio-thread-backup', version: 1, threads: snapshot },
+      `deepfolio-backup-${new Date().toISOString().slice(0, 10)}.json`,
+    )
+  }
+
+  function acknowledgeEviction(): void {
+    evictionNotice.value = undefined
+  }
+
+  function downloadJson(data: unknown, filename: string): void {
+    if (typeof document === 'undefined') return
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(thread, null, 2)], { type: 'application/json' }),
+      new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
     )
     const link = document.createElement('a')
     link.href = url
-    link.download = `deepfolio-${id.replace(/[^a-z0-9_-]/gi, '_')}.json`
+    link.download = filename
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -427,18 +684,25 @@ export const useThreadsStore = defineStore('threads', () => {
     isHydrated,
     isPersistent,
     persistenceError,
+    evictionNotice,
     init,
     getThread,
     createThread,
     selectThread,
+    renameThread,
     deleteThread,
     exportThreadJson,
+    exportAllThreadsJson,
+    acknowledgeEviction,
     importThreadJson,
     updateThreadSettings,
     setActiveReport,
     flushPending,
     beginThreadRun,
     endThreadRun,
+    isOwnedByCurrentTab: (id: string) => owners.has(id),
+    isStopPending: (id: string) => pendingStops.has(id),
+    requestThreadStop,
     publishThread,
     checkpointThread,
   }

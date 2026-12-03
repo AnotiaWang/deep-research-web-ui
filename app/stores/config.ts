@@ -13,28 +13,37 @@ import {
 import { resolveWebSearchApiBase } from '~~/lib/core/web-search'
 import type { Config } from '~~/shared/types/config'
 
-function validateConfig(config: Config) {
-  const ai = config.ai
-  if (isAiApiKeyRequired(ai.provider) && !ai.apiKey) return false
+function validateAiConfig(ai: Config['ai']) {
+  if (!ai.model?.trim()) return false
+  if (isAiApiKeyRequired(ai.provider) && !ai.apiKey?.trim()) return false
   if (typeof ai.contextSize !== 'undefined' && ai.contextSize < 0) return false
   // Older settings could persist a cleared number input as an empty string.
   if (ai.maxOutputTokens != null && String(ai.maxOutputTokens) !== '' && ai.maxOutputTokens <= 0) {
     return false
   }
 
-  const ws = config.webSearch
-  if (ws.provider === 'parallel') return false // Parallel requires the server runtime.
-  if (ws.provider === 'tavily' && !ws.apiKey) return false
-  if (ws.provider === 'serply' && !ws.apiKey) return false
-  if (ws.provider === 'exa' && !ws.apiKey?.trim()) return false
-  // Either apiBase or apiKey is required for firecrawl
-  if (ws.provider === 'firecrawl' && !ws.apiBase && !ws.apiKey) return false
-  // Either apiBase (self-host) or apiKey (cloud) is required for crw
-  if (ws.provider === 'crw' && !ws.apiBase && !ws.apiKey) return false
-  if (ws.provider === 'google-pse' && (!ws.apiKey || !ws.googlePseId)) return false // Require API Key and PSE ID
-  if (typeof ws.concurrencyLimit !== 'undefined' && ws.concurrencyLimit! < 1) return false
   return true
 }
+
+function validateWebSearchConfig(ws: Config['webSearch']) {
+  const hasKey = !!ws.apiKey?.trim()
+  if (ws.provider === 'parallel') return false // Parallel requires the server runtime.
+  if (['tavily', 'serply', 'exa'].includes(ws.provider) && !hasKey) return false
+  // Firecrawl-compatible providers accept either a self-hosted base or a cloud key.
+  if (['firecrawl', 'crw'].includes(ws.provider) && !ws.apiBase?.trim() && !hasKey) return false
+  if (ws.provider === 'google-pse' && (!hasKey || !ws.googlePseId?.trim())) return false
+  if (ws.concurrencyLimit != null && ws.concurrencyLimit < 1) return false
+  return true
+}
+
+type AiDraft = Omit<Config['ai'], 'provider' | 'fetch'>
+type WebSearchDraft = Omit<Config['webSearch'], 'provider' | 'searchLanguage' | 'concurrencyLimit'>
+type ProviderDrafts = {
+  ai: Partial<Record<Config['ai']['provider'], AiDraft>>
+  webSearch: Partial<Record<Config['webSearch']['provider'], WebSearchDraft>>
+}
+
+export type ConfigManagerSection = 'ai' | 'web-search'
 
 export const useConfigStore = defineStore('config', () => {
   const runtimeConfig = useRuntimeConfig()
@@ -78,6 +87,49 @@ export const useConfigStore = defineStore('config', () => {
     localConfig.value.ai.apiBase ||= 'https://cloud.infini-ai.com/maas/v1'
   }
 
+  // Cache snapshots on departure. The legacy config remains authoritative for active providers.
+  const providerDrafts = isServerMode.value
+    ? undefined
+    : useLocalStorage<ProviderDrafts>(
+        'deep-research-provider-drafts',
+        { ai: {}, webSearch: {} },
+        { mergeDefaults: true },
+      )
+
+  function selectAiProvider(provider: Config['ai']['provider']) {
+    const { provider: previous, fetch: _fetch, ...draft } = localConfig.value.ai
+    if (!providerDrafts || provider === previous) return
+
+    const drafts = providerDrafts.value.ai
+    drafts[previous] = draft
+    localConfig.value.ai = {
+      provider,
+      ...(drafts[provider] ?? {
+        model: provider === 'openai-compatible' ? DEFAULT_AI_MODEL : '',
+        protocol: 'auto',
+      }),
+    }
+  }
+
+  function selectWebSearchProvider(provider: Config['webSearch']['provider']) {
+    const {
+      provider: previous,
+      searchLanguage,
+      concurrencyLimit,
+      ...draft
+    } = localConfig.value.webSearch
+    if (!providerDrafts || provider === previous) return
+
+    const drafts = providerDrafts.value.webSearch
+    drafts[previous] = draft
+    localConfig.value.webSearch = {
+      ...drafts[provider],
+      provider,
+      searchLanguage,
+      concurrencyLimit,
+    }
+  }
+
   const serverConfigRef = computed(
     () =>
       ({
@@ -111,11 +163,12 @@ export const useConfigStore = defineStore('config', () => {
   // The version user dismissed the update notification
   const dismissUpdateVersion = useLocalStorage<string>('dismiss-update-version', '')
 
-  // In server mode, config is always valid since it's handled by the server
-  const isConfigValid = computed(() => {
-    if (isServerMode.value) return true
-    return validateConfig(config.value)
-  })
+  // In server mode both providers are managed by the server.
+  const isAiConfigValid = computed(() => isServerMode.value || validateAiConfig(config.value.ai))
+  const isWebSearchConfigValid = computed(
+    () => isServerMode.value || validateWebSearchConfig(config.value.webSearch),
+  )
+  const isConfigValid = computed(() => isAiConfigValid.value && isWebSearchConfigValid.value)
 
   const aiApiBase = computed(() => {
     if (isServerMode.value) return '' // Not used in server mode
@@ -129,14 +182,24 @@ export const useConfigStore = defineStore('config', () => {
   })
 
   const showConfigManager = ref(false)
+  const configManagerSection = ref<ConfigManagerSection>()
+  const serverAccessStatus = ref<'checking' | 'locked' | 'unlocked' | 'notRequired' | 'unknown'>(
+    'checking',
+  )
 
   return {
     config: isServerMode.value ? config : skipHydrate(localConfig),
     isServerMode,
+    isAiConfigValid,
+    isWebSearchConfigValid,
     isConfigValid,
     aiApiBase,
     webSearchApiBase,
+    selectAiProvider,
+    selectWebSearchProvider,
     showConfigManager,
+    configManagerSection,
+    serverAccessStatus,
     dismissUpdateVersion: skipHydrate(dismissUpdateVersion),
   }
 })

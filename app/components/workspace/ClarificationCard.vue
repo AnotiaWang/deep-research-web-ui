@@ -1,11 +1,6 @@
 <script setup lang="ts">
   import type { ClarificationQuestion } from '~~/shared/types/agent-thread'
-
-  export interface ClarificationAnswerPayload {
-    requestId: string
-    answers: Array<{ questionId: string; selectedOptions: string[]; customText: string }>
-    skipped?: boolean
-  }
+  import type { ClarificationAnswerPayload } from '~/composables/useAgentHarness'
 
   const props = defineProps<{
     requestId: string
@@ -43,6 +38,9 @@
     answers.value.some(({ selectedOptions, customText }) => selectedOptions.length || customText),
   )
   const summary = computed(() => props.submittedAnswers ?? lastSubmission.value?.answers ?? [])
+  const wasSkipped = computed(() =>
+    props.submittedAnswers === undefined ? lastSubmission.value?.skipped : props.skipped,
+  )
 
   function select(question: ClarificationQuestion, option: string) {
     const value = draft.value.get(question.id) ?? { options: [], text: '' }
@@ -84,13 +82,7 @@
       @click="summaryOpen = !summaryOpen"
     >
       <UIcon name="i-lucide-check" class="size-3.5 text-[var(--ws-accent-verified)]" />
-      {{
-        $t(
-          skipped || lastSubmission?.skipped
-            ? 'workspace.clarification.skipped'
-            : 'workspace.clarification.answered',
-        )
-      }}
+      {{ $t(wasSkipped ? 'workspace.clarification.skipped' : 'workspace.clarification.answered') }}
       <UIcon
         v-if="summary.length"
         name="i-lucide-chevron-right"
@@ -134,16 +126,31 @@
           v-for="option in question.options"
           :key="option"
           type="button"
-          class="rounded-full border px-3 py-1.5 text-xs transition-colors disabled:opacity-50"
-          :class="
+          class="inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-[var(--ws-accent-run)] disabled:opacity-50"
+          :class="[
+            question.kind === 'multi' ? 'rounded-md' : 'rounded-full',
             draft.get(question.id)?.options.includes(option)
               ? 'border-transparent bg-[var(--ws-ink)] font-medium text-[var(--ws-ink-inverted)]'
-              : 'border-transparent bg-[var(--ws-surface-subtle)] text-[var(--ws-ink-secondary)] hover:border-[var(--ws-border-strong)] hover:text-[var(--ws-ink)]'
-          "
+              : 'border-transparent bg-[var(--ws-surface-subtle)] text-[var(--ws-ink-secondary)] hover:border-[var(--ws-border-strong)] hover:text-[var(--ws-ink)]',
+          ]"
           :aria-pressed="draft.get(question.id)?.options.includes(option) ?? false"
           @click="select(question, option)"
-          >{{ option }}</button
         >
+          <UIcon
+            :name="
+              question.kind === 'multi'
+                ? draft.get(question.id)?.options.includes(option)
+                  ? 'i-lucide-square-check'
+                  : 'i-lucide-square'
+                : draft.get(question.id)?.options.includes(option)
+                  ? 'i-lucide-circle-dot'
+                  : 'i-lucide-circle'
+            "
+            class="size-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          {{ option }}
+        </button>
       </div>
       <input
         v-if="question.kind === 'text' || question.allowCustom !== false"
