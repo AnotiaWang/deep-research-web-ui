@@ -1,6 +1,5 @@
 import { streamText } from 'ai'
 import { z } from 'zod'
-import zodToJsonSchema from 'zod-to-json-schema'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import { parseStreamingJson, structuredOutputError, type DeepPartial } from '~~/shared/utils/json'
 import { languagePrompt, resolveResponseLanguage, searchPlannerSystemPrompt } from '~~/lib/prompt'
@@ -53,8 +52,7 @@ export function generateSearchQueries({
   signal?: AbortSignal
 }) {
   throwIfAborted(signal)
-  const schema = searchQueriesTypeSchema
-  const jsonSchema = JSON.stringify(zodToJsonSchema(schema))
+  const jsonSchema = JSON.stringify(z.toJSONSchema(searchQueriesTypeSchema, { target: 'draft-7' }))
   let lp = languagePrompt(language)
 
   if (searchLanguage && searchLanguage !== language) {

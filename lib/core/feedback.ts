@@ -1,6 +1,5 @@
 import { streamText } from 'ai'
 import { z } from 'zod'
-import { zodToJsonSchema } from 'zod-to-json-schema'
 
 import { feedbackSystemPrompt, languagePrompt } from '~~/lib/prompt'
 import { parseStreamingJson, type DeepPartial } from '~~/shared/utils/json'
@@ -58,7 +57,7 @@ export function generateFeedback({
         researchModeReason: z.string().describe('One short sentence explaining researchMode'),
       })
     : z.object({ questions })
-  const jsonSchema = JSON.stringify(zodToJsonSchema(schema))
+  const jsonSchema = JSON.stringify(z.toJSONSchema(schema, { target: 'draft-7' }))
   const prompt = [
     `Given the user query below, ask up to ${numQuestions} follow-up questions that clarify research direction.`,
     `<query>${query}</query>`,

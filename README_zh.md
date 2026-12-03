@@ -187,8 +187,8 @@ NUXT_NO_PROXY=localhost,127.0.0.1,::1
 ```
 
 - 支持 `http`、`https`、`socks5`、`socks5h`、`socks`。
-- `http(s)` 代理全覆盖：AI 服务商、Google PSE、you.com、Serply、Parallel，以及 Tavily / Firecrawl / CRW SDK。
-- `socks*` 代理只覆盖 AI 服务商、Google PSE、you.com、Serply 和 Parallel；Tavily / Firecrawl / CRW SDK（基于 axios）不支持 SOCKS，会直连。多数代理商同一网关的 `http://` 地址可用相同凭证，要全覆盖请用 `http://`。
+- `http(s)` 代理全覆盖：AI 服务商、Google PSE、you.com、Serply、Parallel，以及 Tavily、Firecrawl 和 CRW。
+- `socks*` 代理覆盖 AI 服务商、Google PSE、you.com、Serply 和 Parallel。Tavily、Firecrawl 和 CRW 通过 Axios 直连。多数代理商同一网关的 `http://` 地址可用相同凭证，要全覆盖请用 `http://`。
 - `NUXT_NO_PROXY` 支持 `*`、精确主机和父域名（`example.com` 同时匹配 `api.example.com`）。本地 AI 网关（Ollama、LiteLLM）和自托管抓取服务靠默认值保持直连。
 - 未设置 `NUXT_PROXY_URL` 时，兼容标准的 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 环境变量。
 - 日志中的代理密码会自动脱敏。
@@ -201,10 +201,10 @@ NUXT_NO_PROXY=localhost,127.0.0.1,::1
 如果服务器需要按地区出口或轮换出口 IP，可以把部署放在标准 HTTP/SOCKS5 代理后面。以 Helodata 为例：
 
 ```bash
-# 全覆盖：AI + Google PSE + you.com + Tavily/Firecrawl SDK
+# 全覆盖：AI + Google PSE + you.com + Tavily/Firecrawl
 NUXT_PROXY_URL="http://YOUR_HELODATA_USERNAME:YOUR_HELODATA_PASSWORD@gate.helodata.io:7777"
 # 或 SOCKS5：AI + Google PSE + you.com
-# （Tavily/Firecrawl SDK 不支持 SOCKS，会直连）
+# （Tavily/Firecrawl 会直连）
 NUXT_PROXY_URL="socks5h://YOUR_HELODATA_USERNAME:YOUR_HELODATA_PASSWORD@gate.helodata.io:7777"
 docker run -p 3000:3000 \
   -e NUXT_PUBLIC_SERVER_MODE=true \

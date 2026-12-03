@@ -1,6 +1,5 @@
 import { streamText } from 'ai'
 import { z } from 'zod'
-import zodToJsonSchema from 'zod-to-json-schema'
 import { buildSourcePrompt } from '~~/lib/core/source-context'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import type { DeepPartial } from '~~/shared/utils/json'
@@ -110,7 +109,7 @@ export function processSearchResult({
         `Follow-up research directions that fill material gaps left by these results, up to ${numFollowUpQuestions}. Empty when the research goal is already well covered.`,
       ),
   })
-  const jsonSchema = JSON.stringify(zodToJsonSchema(schema))
+  const jsonSchema = JSON.stringify(z.toJSONSchema(schema, { target: 'draft-7' }))
   const render = (contents: string[]) =>
     [
       canRead

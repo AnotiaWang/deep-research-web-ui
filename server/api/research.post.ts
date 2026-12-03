@@ -13,6 +13,7 @@ import {
   type WebSearchOptions,
 } from '~~/lib/core/web-search'
 import pLimit from 'p-limit'
+import { z } from 'zod'
 import type { ConfigAi, ConfigWebSearchProvider } from '~~/shared/types/config'
 import type { RuntimeConfig } from 'nuxt/schema'
 import { researchRequestSchema } from '~~/shared/utils/research-input'
@@ -34,7 +35,7 @@ export default defineEventHandler(async (event) => {
     throw createError({
       statusCode: 400,
       statusMessage: 'Invalid research request parameters',
-      data: parsedBody.error.flatten(),
+      data: z.flattenError(parsedBody.error),
     })
   }
 

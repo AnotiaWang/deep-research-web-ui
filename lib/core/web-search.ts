@@ -6,15 +6,16 @@ import {
   searchWithKeenable,
 } from '~~/lib/core/keenable-search'
 import { createRequestLimiter } from '~~/lib/core/rate-limit'
-import { tavily } from '@tavily/core'
+import axios from 'axios'
 import type { Document, SearchResultWeb, SearchResultNews } from '@mendable/firecrawl-js'
+import type { TavilyExtractResponse, TavilySearchResponse } from '@tavily/core'
 import {
   searchConstraintsSchema,
   resolveSearchPlan,
   type SearchConstraints,
   type SearchLimitation,
 } from '~~/shared/utils/search-plan'
-import { abortable, isAbortError } from '~~/shared/utils/abort'
+import { abortable, isAbortError, throwIfAborted } from '~~/shared/utils/abort'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import type { WebSearchResult } from '~~/shared/types/types'
 
@@ -54,6 +55,7 @@ export type WebSearchConfig = {
 
 const FIRECRAWL_DEFAULT_API_BASE = 'https://api.firecrawl.dev'
 const CRW_DEFAULT_API_BASE = 'https://fastcrw.com/api'
+const TAVILY_API_BASE = 'https://api.tavily.com'
 const YOUCOM_KEYLESS_SEARCH_URL = 'https://api.you.com/v1/agents/search'
 const YOUCOM_KEYED_SEARCH_URL = 'https://ydc-index.io/v1/search'
 const SERPLY_SEARCH_URL = 'https://api.serply.io/v1/search'
@@ -79,6 +81,17 @@ interface SerplySearchResult {
     /** Present on news results, e.g. `2 days ago`. */
     published_time?: string
   }
+}
+
+type TavilySearchResult = Pick<
+  TavilySearchResponse['results'][number],
+  'content' | 'score' | 'title' | 'url'
+> & {
+  published_date?: TavilySearchResponse['results'][number]['publishedDate']
+}
+
+type TavilyExtractResult = Pick<TavilyExtractResponse['results'][number], 'url'> & {
+  raw_content?: TavilyExtractResponse['results'][number]['rawContent']
 }
 
 /** Keeps the HTTP status so the server key pool can tell key failures from outages. */
@@ -308,31 +321,62 @@ async function searchWithGooglePse(
   }
 }
 
+/** Tavily SDK 1.x uses Node-only modules. Both app modes use the REST API over Axios. */
+async function requestTavily<T>(
+  config: WebSearchConfig,
+  endpoint: 'search' | 'extract',
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const apiKey =
+    config.apiKey || (typeof process !== 'undefined' ? process.env.TAVILY_API_KEY : undefined)
+  if (!apiKey) throw new Error('No API key provided')
+  throwIfAborted(signal)
+  try {
+    const response = await axios.post<T>(`${TAVILY_API_BASE}/${endpoint}`, body, {
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal,
+    })
+    return response.data
+  } catch (error) {
+    throwIfAborted(signal)
+    throw error
+  }
+}
+
 async function searchWithTavily(
   config: WebSearchConfig,
   query: string,
   options: WebSearchOptions,
 ): Promise<WebSearchResult[]> {
-  const tvly = tavily({
-    apiKey: config.apiKey,
-  })
-  const results = await abortable(
-    tvly.search(query, {
-      maxResults: options.maxResults ?? 5,
-      searchDepth: config.tavilyAdvancedSearch ? 'advanced' : 'basic',
-      ...buildSearchFilters('tavily', options).tavily,
+  const filters = buildSearchFilters('tavily', options).tavily
+  const response = await requestTavily<{ results: TavilySearchResult[] }>(
+    config,
+    'search',
+    {
+      query,
+      max_results: options.maxResults ?? 5,
+      search_depth: config.tavilyAdvancedSearch ? 'advanced' : 'basic',
       topic: options.intent ?? config.tavilySearchTopic,
-    }),
+      time_range: filters.timeRange,
+      start_date: filters.start_date,
+      end_date: filters.end_date,
+      include_domains: filters.includeDomains,
+      language: filters.language,
+    },
     options.signal,
   )
-  return results.results
+  return response.results
     .filter((x) => !!x?.content && !!x.url)
     .map((r) => ({
       content: r.content,
       sourceType: 'search-result' as const,
       url: r.url,
       title: r.title,
-      publishedAt: r.publishedDate,
+      publishedAt: r.published_date,
       score: r.score,
     }))
 }
@@ -536,16 +580,19 @@ export function createWebSearch(config: WebSearchConfig): WebSearchFunction {
 export function createReadSource(config: WebSearchConfig): ReadSourceFunction | undefined {
   if (config.provider === 'tavily')
     return async (url, { signal }) => {
-      const response = await abortable(
-        tavily({ apiKey: config.apiKey }).extract([url], {
-          extractDepth: 'basic',
+      const response = await requestTavily<{ results: TavilyExtractResult[] }>(
+        config,
+        'extract',
+        {
+          urls: [url],
+          extract_depth: 'basic',
           timeout: 15,
-        }),
+        },
         signal,
       )
       const result = response.results[0]
-      if (!result?.rawContent) return undefined
-      return { url, finalUrl: result.url, content: result.rawContent, sourceType: 'page' }
+      if (!result?.raw_content) return undefined
+      return { url, finalUrl: result.url, content: result.raw_content, sourceType: 'page' }
     }
   if (config.provider === 'keenable') return createKeenableReadSource(config)
   if (config.provider === 'firecrawl')

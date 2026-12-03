@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { z } from 'zod'
 import {
   estimateMaxSearches,
   feedbackRequestSchema,
@@ -135,6 +136,52 @@ describe('research input validation', () => {
     if (parsed.success) {
       assert.equal(parsed.data.originalQuery, 'Initial Query: full topic')
     }
+  })
+
+  it('keeps default retry fields and accepts legacy requests with numeric strings', () => {
+    assert.deepEqual(
+      researchRequestSchema.parse({
+        query: '  original research  ',
+        depth: '2',
+        breadth: '3',
+        languageCode: 'EN_us',
+        retryNode: { id: '0-1', label: 'Details', searchPlan: { timeRange: 'week' } },
+      }),
+      {
+        query: 'original research',
+        depth: 2,
+        breadth: 3,
+        languageCode: 'en',
+        learnings: [],
+        currentDepth: 1,
+        nodeId: '0',
+        retryNode: { id: '0-1', label: 'Details', searchPlan: { timeRange: 'week' } },
+      },
+    )
+  })
+
+  it('preserves the flattened field and form errors returned by the server', () => {
+    const feedback = feedbackRequestSchema.safeParse({
+      query: '',
+      numQuestions: 3,
+      language: 'en',
+      unexpected: true,
+    })
+    const research = researchRequestSchema.safeParse({
+      query: 'topic',
+      depth: 2,
+      breadth: 3,
+      languageCode: 'unsupported',
+      retryNode: { id: '0-1', label: 3 },
+    })
+    assert.equal(feedback.success, false)
+    assert.equal(research.success, false)
+    const feedbackErrors = z.flattenError(feedback.error)
+    const researchErrors = z.flattenError(research.error)
+    assert.deepEqual(Object.keys(feedbackErrors.fieldErrors), ['query'])
+    assert.equal(feedbackErrors.formErrors.length, 1)
+    assert.deepEqual(Object.keys(researchErrors.fieldErrors).sort(), ['languageCode', 'retryNode'])
+    assert.deepEqual(researchErrors.formErrors, [])
   })
 })
 
