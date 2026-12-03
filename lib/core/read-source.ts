@@ -39,6 +39,10 @@ export function createSourceReader(
     },
     usedReads: () => requests.size,
     remainingReads: () => maxReads - requests.size,
+    hasReadAttempt(url: string) {
+      const id = normalizeReadableUrl(url)
+      return id !== undefined && requests.has(id)
+    },
     remember(results: WebSearchResult[]) {
       for (const source of results) {
         if (source.sourceType !== 'page' || !source.content.trim()) continue

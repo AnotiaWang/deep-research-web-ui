@@ -202,12 +202,15 @@ export function createResearchBlackboard({
     return id !== undefined && discoveredSources.has(id)
   }
 
-  function getUnreadSourceCandidates(limit = Infinity): ReadonlyArray<BlackboardSourceCandidate> {
+  function getUnreadSourceCandidates(
+    limit = Infinity,
+    includeUrl: (url: string) => boolean = () => true,
+  ): ReadonlyArray<BlackboardSourceCandidate> {
     const candidates: BlackboardSourceCandidate[] = []
     const maxCount = Math.floor(limit)
     for (const candidate of discoveredSources.values()) {
       if (candidates.length >= maxCount) break
-      if (!candidate.read) candidates.push({ ...candidate })
+      if (!candidate.read && includeUrl(candidate.url)) candidates.push({ ...candidate })
     }
     return candidates
   }

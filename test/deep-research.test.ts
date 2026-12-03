@@ -324,6 +324,41 @@ it('caps plans by remaining reads, drops invented and already-read URLs, and end
   )
 })
 
+it('offers fresh sources on the next round and does not reschedule a failed read', async () => {
+  const reads: string[] = []
+  const { webSearchFunction, searches } = searchFixture(async (url) => {
+    reads.push(url)
+    return undefined
+  })
+  mockModel((options) => {
+    const prompt = lastPrompt(options)
+    if (prompt.includes('"round":1')) {
+      return { decision: 'continue', nextTasks: [plannedRead] }
+    }
+    if (prompt.includes('"round":2')) {
+      const candidates = JSON.parse(prompt.match(/Unread discovered sources: ([^\n]+)/)![1]!)
+      assert.deepEqual(
+        candidates.map(({ url }: { url: string }) => url),
+        [timetable.url],
+      )
+      return {
+        decision: 'continue',
+        nextTasks: [plannedRead, { ...plannedRead, urls: [timetable.url] }],
+      }
+    }
+    if (prompt.includes(`<query>${scheduleQuery}</query>`)) return extraction(schedule)
+    if (prompt.includes(`<query>${fundingQuery}</query>`)) return extraction(funding)
+    return planning(scheduleQuery, fundingQuery)
+  })
+  const { steps } = await run({ webSearchFunction })
+  assert.deepEqual(reads, [schedule.url, timetable.url])
+  assert.deepEqual(searches, [scheduleQuery, fundingQuery])
+  assert.deepEqual(
+    steps.filter((step) => step.type === 'reading_source').map(({ nodeId }) => nodeId),
+    ['0-1-0', '0-1-1'],
+  )
+})
+
 it('scales the default reader budget with the run search cap', async () => {
   for (const maxSearches of [2, 5, 12]) {
     const { webSearchFunction } = searchFixture(async () => undefined)

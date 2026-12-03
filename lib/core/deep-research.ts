@@ -353,7 +353,10 @@ export async function deepResearch({
             totalLearningsCount: blackboard.getLearnings().length,
             canRead: reader.available,
             remainingReads: reader.remainingReads(),
-            unreadSources: blackboard.getUnreadSourceCandidates(20),
+            unreadSources: blackboard.getUnreadSourceCandidates(
+              20,
+              (url) => !reader.hasReadAttempt(url),
+            ),
           },
           errorNodeId,
           progress,
