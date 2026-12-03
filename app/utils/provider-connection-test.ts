@@ -1,4 +1,3 @@
-import { EXA_API_BASE } from '~~/lib/core/exa-search'
 import { KEENABLE_API_BASE } from '~~/lib/core/keenable-search'
 import { resolveWebSearchApiBase, TAVILY_API_BASE } from '~~/lib/core/web-search'
 import type { ConfigAi, ConfigWebSearch } from '~~/shared/types/config'
@@ -163,8 +162,6 @@ export async function testSearchConnection(
         post({ max_results: 1 }, key ? { 'X-API-Key': key } : { 'X-Keenable-Title': 'deepfolio' }),
       )
     case 'exa':
-      if (!key) return fail('missingFields')
-      return run(`${EXA_API_BASE}/search`, post({ numResults: 1 }, { 'x-api-key': key }))
     case 'parallel':
       return fail('unsupported')
   }

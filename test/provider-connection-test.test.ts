@@ -121,12 +121,6 @@ describe('search connection test', () => {
       auth: ['x-keenable-title', 'deepfolio'],
       body: { max_results: 1 },
     },
-    {
-      config: { provider: 'exa', apiKey: 'key' },
-      url: 'https://api.exa.ai/search',
-      auth: ['x-api-key', 'key'],
-      body: { numResults: 1 },
-    },
   ]
   for (const { config, url, auth, body, response } of scenarios) {
     it(`sends one minimal probe for ${config.provider}${config.apiKey ? ' with a key' : ''}`, async () => {
@@ -153,6 +147,7 @@ describe('search connection test', () => {
     const { request, calls } = mockRequest(() => Response.json({}))
     for (const [config, code] of [
       [{ provider: 'parallel' }, 'unsupported'],
+      [{ provider: 'exa', apiKey: 'key' }, 'unsupported'],
       [{ provider: 'google-pse', apiKey: 'key', googlePseId: ' ' }, 'missingFields'],
       [{ provider: 'crw', apiBase: '//not-absolute.example' }, 'invalidBase'],
     ] as const) {

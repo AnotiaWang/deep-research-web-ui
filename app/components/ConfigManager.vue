@@ -212,6 +212,13 @@
             _help: t('settings.webSearch.providers.parallel.help'),
             link: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
           },
+          {
+            label: 'Exa',
+            value: 'exa' as const,
+            help: 'settings.webSearch.providers.exa.help',
+            _help: t('settings.webSearch.providers.exa.help'),
+            link: 'https://dashboard.exa.ai/api-keys',
+          },
         ]
       : []),
     {
@@ -229,13 +236,6 @@
       // Only kept for easy reference in i18n Ally
       _help: t('settings.webSearch.providers.keenable.help'),
       link: 'https://docs.keenable.ai/api-keys',
-    },
-    {
-      label: 'Exa',
-      value: 'exa',
-      help: 'settings.webSearch.providers.exa.help',
-      _help: t('settings.webSearch.providers.exa.help'),
-      link: 'https://dashboard.exa.ai/api-keys',
     },
   ])
   const tavilySearchTopicOptions = ['general', 'news', 'finance']
