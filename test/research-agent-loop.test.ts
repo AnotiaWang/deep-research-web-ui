@@ -262,7 +262,13 @@ describe('research agent loop', () => {
   it('enforces request-level scope on the root even when a follow-up supplies its own filters', async () => {
     const scope = { timeRange: 'week' as const, includeDomains: ['rail.example'] }
     mockModel([
-      respond(planning(schedule)),
+      respond({
+        ...planning(schedule),
+        requestedSearchScope: {
+          startDate: '2026-03-01',
+          includeDomains: ['other.example'],
+        },
+      }),
       extractCurrentSearch,
       respond(
         continuation({
@@ -281,6 +287,38 @@ describe('research agent loop', () => {
       startDate: undefined,
       endDate: undefined,
     })
+  })
+
+  it('carries restrictions from the user prompt into every round', async () => {
+    const requestedSearchScope = {
+      startDate: '2026-03-01',
+      endDate: '2026-03-31',
+      includeDomains: ['rail.example'],
+    }
+    const calls = mockModel([
+      respond({ ...planning(schedule), requestedSearchScope }),
+      extractCurrentSearch,
+      respond(
+        continuation({
+          ...nextTask(combined, '0'),
+          timeRange: 'year',
+          includeDomains: ['records.example'],
+        }),
+      ),
+      extractCurrentSearch,
+    ])
+    const { steps, searches } = await run({
+      query: 'Find the opening schedule using only rail.example articles published in March 2026',
+      maxDepth: 2,
+    })
+    assert.deepEqual(searches, [schedule, combined])
+    for (const step of steps.filter((step) => step.type === 'searching')) {
+      assert.deepEqual(step.searchPlan?.includeDomains, requestedSearchScope.includeDomains)
+      assert.equal(step.searchPlan?.startDate, requestedSearchScope.startDate)
+      assert.equal(step.searchPlan?.endDate, requestedSearchScope.endDate)
+      assert.equal(step.searchPlan?.timeRange, undefined)
+    }
+    assert.match(calls[0]!.at(-1)!, /exclude per-task comparison filters/)
   })
 
   it('resolves the chosen parent before validating dates so the entire valid batch can run', async () => {

@@ -194,8 +194,8 @@ export async function deepResearch({
     maxSearches,
   })
   const executedPlans = new Map<string, SearchPlan>()
-  const constraintsForParent = (parentId: string) =>
-    executedPlans.get(parentId) ?? searchConstraints
+  let rootConstraints = searchConstraints
+  const constraintsForParent = (parentId: string) => executedPlans.get(parentId) ?? rootConstraints
   let errorNodeId = anchorNodeId
   const currentResearchRound = () => currentDepth + blackboard.round - 1
 
@@ -261,7 +261,7 @@ export async function deepResearch({
           },
         ]
       } else {
-        initialTasks = await generateInitialTasks(
+        const initialPlan = await generateInitialTasks(
           blackboard,
           {
             query,
@@ -278,6 +278,13 @@ export async function deepResearch({
           progress,
           currentResearchRound(),
         )
+        initialTasks = initialPlan.tasks
+        if (initialPlan.requestedSearchScope) {
+          rootConstraints = applySearchScopeDefaults(
+            rootConstraints ?? {},
+            initialPlan.requestedSearchScope,
+          )
+        }
       }
     }
     for (const task of initialTasks) blackboard.registerExistingNode(task.nodeId)
@@ -338,7 +345,7 @@ export async function deepResearch({
           (candidate, parentId) => {
             const plan =
               !retry && parentId === anchorNodeId
-                ? applyAnchorDefaults(candidate, anchorDefaults)
+                ? applySearchScopeDefaults(candidate, anchorDefaults)
                 : candidate
             return resolveSearchPlan(plan, constraintsForParent(parentId))
           },
@@ -404,7 +411,10 @@ function inferAnchorDefaults(plans: SearchPlan[]): SearchConstraints {
   }
 }
 
-function applyAnchorDefaults(plan: SearchPlan, defaults: SearchConstraints): SearchPlan {
+function applySearchScopeDefaults<T extends SearchConstraints>(
+  plan: T,
+  defaults: SearchConstraints,
+): T {
   const { includeDomains, ...timeWindow } = defaults
   return {
     ...plan,
@@ -418,11 +428,12 @@ async function generateInitialTasks(
   options: Parameters<typeof generateSearchQueries>[0] & { numQueries: number },
   progress: ResearchRuntime['progress'],
   researchRound: number,
-): Promise<ResearchNodeTask[]> {
+) {
   const { anchorNodeId } = blackboard
   const addresses = new Map<number, ReturnType<typeof blackboard.allocateChildNodeId>>()
   const stream = generateSearchQueries(options)
   let tasks: ResearchNodeTask[] = []
+  let requestedSearchScope: SearchConstraints | undefined
   for await (const chunk of parseStreamingJson(
     stream.fullStream,
     searchQueriesTypeSchema,
@@ -430,6 +441,9 @@ async function generateInitialTasks(
   )) {
     throwIfAborted(options.signal)
     if (chunk.type === 'object' && chunk.value.queries) {
+      requestedSearchScope = searchQueriesTypeSchema.shape.requestedSearchScope.safeParse(
+        chunk.value.requestedSearchScope,
+      ).data
       tasks = []
       for (const [index, candidate] of chunk.value.queries.entries()) {
         if (tasks.length >= options.numQueries) break
@@ -447,6 +461,7 @@ async function generateInitialTasks(
     } else if (chunk.type === 'reasoning') {
       progress({ type: 'generating_query_reasoning', delta: chunk.delta, nodeId: anchorNodeId })
     } else if (chunk.type === 'error' || chunk.type === 'bad-end') {
+      requestedSearchScope = undefined
       const message = chunk.type === 'error' ? chunk.message : structuredOutputError(chunk)
       progress({ type: 'error', message, nodeId: anchorNodeId })
       break
@@ -456,7 +471,7 @@ async function generateInitialTasks(
   for (const task of tasks) {
     progress({ type: 'generated_query', query: task.query, result: task, nodeId: task.nodeId })
   }
-  return tasks
+  return { tasks, requestedSearchScope }
 }
 
 async function reflectOnRound(

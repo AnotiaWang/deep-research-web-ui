@@ -7,6 +7,7 @@ import { throwAiError } from '~~/shared/utils/errors'
 import { getMaxOutputTokens } from '~~/shared/utils/ai-model'
 import {
   searchPlanSchema,
+  searchConstraintsSchema,
   searchPlanningRules,
   searchQueryGuidance,
   resolveSearchPlan,
@@ -17,10 +18,15 @@ import { throwIfAborted } from '~~/shared/utils/abort'
 export type SearchQuery = z.infer<typeof searchQueriesTypeSchema>['queries'][0]
 export type PartialSearchQuery = DeepPartial<SearchQuery>
 
+const requestedSearchScopeSchema = searchConstraintsSchema
+  .pick({ includeDomains: true, timeRange: true, startDate: true, endDate: true })
+  .refine(({ startDate, endDate }) => !startDate || !endDate || startDate <= endDate)
+
 /**
  * Schema for {@link generateSearchQueries} without dynamic descriptions
  */
 export const searchQueriesTypeSchema = z.object({
+  requestedSearchScope: requestedSearchScopeSchema.optional(),
   queries: z.array(searchPlanSchema),
 })
 
@@ -74,6 +80,7 @@ export function generateSearchQueries({
     `Generate up to ${numQueries} distinct web search tasks. Return fewer when the focus is narrow.`,
     searchPlanningRules,
     searchQueryGuidance(searchProvider),
+    'Use requestedSearchScope only for date and domain limits the original user explicitly requires across the entire research. Omit it if the user specified no such limits. Exclude inferred defaults and exclude per-task comparison filters.',
     searchConstraints
       ? `Inherited search constraints (keep the time window and domain restrictions): ${JSON.stringify(searchConstraints)}`
       : '',
