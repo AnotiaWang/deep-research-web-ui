@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import axios, { AxiosError } from 'axios'
 import { resolveWebSearchApiBase } from '../lib/core/web-search.ts'
 
 describe('resolveWebSearchApiBase', () => {
@@ -234,53 +235,186 @@ it('sends Firecrawl native news filters and consumes its news response', async (
 })
 
 import { createReadSource, createWebSearch } from '../lib/core/web-search.ts'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 
-it('extracts Tavily page text through the installed SDK and handles failed page results', async () => {
-  // Intercept only the SDK HTTP transport; exercise its real request/response mapping.
-  const require = createRequire(import.meta.url)
-  const sdkRequire = createRequire(require.resolve('@tavily/core'))
-  const axios = (
-    await import(
-      pathToFileURL(sdkRequire.resolve('axios/package.json').replace('package.json', 'index.js'))
-        .href
-    )
-  ).default
+it('sends Tavily search defaults and filters in their REST form and maps useful results', async (t) => {
   const previousAdapter = axios.defaults.adapter
-  let fail = false
-  axios.defaults.adapter = async (config: any) => {
+  t.after(() => {
+    axios.defaults.adapter = previousAdapter
+  })
+  const requestBodies: unknown[] = []
+  axios.defaults.adapter = async (request) => {
+    assert.equal(request.url, 'https://api.tavily.com/search')
+    assert.equal(request.method, 'post')
+    assert.equal(request.headers.get('Authorization'), 'Bearer test-only')
+    requestBodies.push(JSON.parse(request.data))
+    return {
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: request,
+      data: {
+        results: [
+          {
+            url: 'https://example.com/news',
+            title: 'Product release',
+            content: 'Release details',
+            published_date: '2026-10-01',
+            score: 0.88,
+          },
+          { url: 'https://example.com/empty', content: '' },
+          { content: 'A result missing its URL' },
+        ],
+      },
+    }
+  }
+  const config = {
+    provider: 'tavily' as const,
+    apiKey: 'test-only',
+    apiBase: 'https://ignored.example',
+    tavilyAdvancedSearch: true,
+    tavilySearchTopic: 'finance' as const,
+  }
+  await searchWeb(config, 'quarterly results', { timeRange: 'week' })
+  const sources = await searchWeb(config, 'product release', {
+    maxResults: 7,
+    intent: 'news',
+    timeRange: 'month',
+    startDate: '2026-10-01',
+    endDate: '2026-10-10',
+    includeDomains: ['example.com'],
+    lang: 'en',
+  })
+  assert.deepEqual(requestBodies, [
+    {
+      query: 'quarterly results',
+      max_results: 5,
+      search_depth: 'advanced',
+      topic: 'finance',
+      time_range: 'week',
+    },
+    {
+      query: 'product release',
+      max_results: 7,
+      search_depth: 'advanced',
+      topic: 'news',
+      start_date: '2026-10-01',
+      end_date: '2026-10-10',
+      include_domains: ['example.com'],
+      language: 'en',
+    },
+  ])
+  assert.deepEqual(sources, [
+    {
+      url: 'https://example.com/news',
+      title: 'Product release',
+      content: 'Release details',
+      sourceType: 'search-result',
+      publishedAt: '2026-10-01',
+      score: 0.88,
+    },
+  ])
+})
+
+it('extracts Tavily page text and handles failed or empty page results', async (t) => {
+  const previousAdapter = axios.defaults.adapter
+  t.after(() => {
+    axios.defaults.adapter = previousAdapter
+  })
+  let results = [{ url: 'https://example.com/final', raw_content: 'Verified page body' }]
+  axios.defaults.adapter = async (config) => {
+    assert.equal(config.url, 'https://api.tavily.com/extract')
+    assert.equal(config.headers.get('Authorization'), 'Bearer test-only')
     const body = JSON.parse(config.data)
-    assert.deepEqual(body.urls, ['https://example.com/page'])
-    assert.equal(body.extract_depth, 'basic')
-    assert.equal(body.timeout, 15)
+    assert.deepEqual(body, {
+      urls: ['https://example.com/page'],
+      extract_depth: 'basic',
+      timeout: 15,
+    })
     return {
       status: 200,
       statusText: 'OK',
       headers: {},
       config,
       data: {
-        results: fail
+        results,
+        failed_results: results.length
           ? []
-          : [{ url: 'https://example.com/final', raw_content: 'Verified page body' }],
-        failed_results: fail ? [{ url: 'https://example.com/page', error: 'Blocked' }] : [],
+          : [{ url: 'https://example.com/page', error: 'Blocked' }],
       },
     }
   }
-  try {
-    const read = createWebSearch({ provider: 'tavily', apiKey: 'test-only' }).readSource!
-    const page = await read('https://example.com/page', {})
-    assert.equal(page?.content, 'Verified page body')
-    assert.equal(page?.url, 'https://example.com/page')
-    assert.equal(page?.finalUrl, 'https://example.com/final')
-    assert.equal(page?.sourceType, 'page')
-    fail = true
-    assert.equal(await read('https://example.com/page', {}), undefined)
-  } finally {
-    axios.defaults.adapter = previousAdapter
-  }
+  const read = createWebSearch({ provider: 'tavily', apiKey: 'test-only' }).readSource!
+  assert.deepEqual(await read('https://example.com/page', {}), {
+    content: 'Verified page body',
+    url: 'https://example.com/page',
+    finalUrl: 'https://example.com/final',
+    sourceType: 'page',
+  })
+  results = []
+  assert.equal(await read('https://example.com/page', {}), undefined)
+  results = [{ url: 'https://example.com/final', raw_content: '' }]
+  assert.equal(await read('https://example.com/page', {}), undefined)
   assert.equal(createReadSource({ provider: 'google-pse' }), undefined)
   assert.equal(createReadSource({ provider: 'crw' }), undefined)
+})
+
+it('keeps Tavily keyed, supports the environment fallback, and preserves HTTP statuses', async (t) => {
+  const previousAdapter = axios.defaults.adapter
+  const previousKey = process.env.TAVILY_API_KEY
+  t.after(() => {
+    axios.defaults.adapter = previousAdapter
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  })
+  let requestCount = 0
+  axios.defaults.adapter = async (config) => {
+    requestCount++
+    assert.equal(config.headers.get('Authorization'), 'Bearer from-env')
+    const response = { status: 401, statusText: 'Unauthorized', headers: {}, config, data: {} }
+    throw new AxiosError('Unauthorized', AxiosError.ERR_BAD_REQUEST, config, undefined, response)
+  }
+
+  delete process.env.TAVILY_API_KEY
+  await assert.rejects(searchWeb({ provider: 'tavily' }, 'test', {}), /No API key provided/)
+  assert.equal(requestCount, 0)
+  process.env.TAVILY_API_KEY = 'from-env'
+  const unauthorized = (error: unknown) =>
+    axios.isAxiosError(error) && error.response?.status === 401
+  await assert.rejects(searchWeb({ provider: 'tavily' }, 'test', {}), unauthorized)
+  const read = createReadSource({ provider: 'tavily' })!
+  await assert.rejects(read('https://example.com/page', {}), unauthorized)
+  assert.equal(requestCount, 2)
+})
+
+it('passes cancellation to Tavily search and extraction HTTP requests', async (t) => {
+  const previousAdapter = axios.defaults.adapter
+  t.after(() => {
+    axios.defaults.adapter = previousAdapter
+  })
+  const config = { provider: 'tavily' as const, apiKey: 'test-only' }
+  const read = createReadSource(config)!
+  const requests = [
+    (signal: AbortSignal) => searchWeb(config, 'test', { signal }),
+    (signal: AbortSignal) => read('https://example.com/page', { signal }),
+  ]
+
+  for (const request of requests) {
+    const controller = new AbortController()
+    const { promise: started, resolve: markStarted } = Promise.withResolvers<void>()
+    axios.defaults.adapter = async (request) => {
+      markStarted()
+      assert.equal(request.signal, controller.signal)
+      return new Promise((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(new AxiosError('Canceled')), {
+          once: true,
+        })
+      })
+    }
+    const pending = request(controller.signal)
+    await started
+    controller.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+  }
 })
 
 it('scrapes Firecrawl markdown using the configured API base', async () => {
@@ -674,7 +808,12 @@ describe('keenable provider', () => {
 
   it('reads a source page as markdown through the fetch endpoint', async () => {
     const previous = globalThis.fetch
-    const requests: { url: URL; headers: Record<string, string>; method?: string; body?: string }[] = []
+    const requests: {
+      url: URL
+      headers: Record<string, string>
+      method?: string
+      body?: string
+    }[] = []
     globalThis.fetch = (async (input: any, init?: any) => {
       requests.push({
         url: new URL(String(input)),
@@ -683,12 +822,14 @@ describe('keenable provider', () => {
         body: init?.body,
       })
       return Response.json({
-        results: [{
-          url: 'https://example.com/final',
-          title: 'Page',
-          content: '# Page\n\nBody',
-          truncated: false,
-        }],
+        results: [
+          {
+            url: 'https://example.com/final',
+            title: 'Page',
+            content: '# Page\n\nBody',
+            truncated: false,
+          },
+        ],
       })
     }) as typeof fetch
     try {

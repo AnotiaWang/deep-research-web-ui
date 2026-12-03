@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import {
-  hasMeaningfulFeedbackQuestions,
-  mergeFeedbackQuestions,
-} from '../app/utils/feedback.ts'
+import { hasMeaningfulFeedbackQuestions, mergeFeedbackQuestions } from '../app/utils/feedback.ts'
 import { generateFeedback } from '../lib/core/feedback.ts'
 
 describe('feedback question merging', () => {
@@ -51,10 +48,9 @@ describe('feedback question merging', () => {
   })
 
   it('tolerates a non-array previous value when merging', () => {
-    assert.deepEqual(
-      mergeFeedbackQuestions(undefined as any, ['Only question']),
-      [{ assistantQuestion: 'Only question', userAnswer: '' }],
-    )
+    assert.deepEqual(mergeFeedbackQuestions(undefined as any, ['Only question']), [
+      { assistantQuestion: 'Only question', userAnswer: '' },
+    ])
   })
 })
 
@@ -121,5 +117,29 @@ describe('feedback research mode suggestion', () => {
         researchModeReason: 'Many chemistries to compare.',
       },
     })
+  })
+
+  it('keeps the provider prompt schema strict and requires the mode fields only when requested', async () => {
+    const schemaFromPrompt = (prompt: string) => {
+      const schema = prompt.match(/JSON matching this JSON schema: ([^\n]+)/)?.[1]
+      assert.ok(schema)
+      return JSON.parse(schema)
+    }
+    const plain = await collectFeedback({}, { questions: [] })
+    const plainSchema = schemaFromPrompt(plain.prompt)
+    assert.equal(plainSchema.$schema, 'http://json-schema.org/draft-07/schema#')
+    assert.equal(plainSchema.additionalProperties, false)
+    assert.deepEqual(Object.keys(plainSchema.properties), ['questions'])
+    assert.deepEqual(plainSchema.required, ['questions'])
+    assert.deepEqual(plainSchema.properties.questions.items, { type: 'string' })
+
+    const guided = await collectFeedback(
+      { numQuestions: 2, suggestResearchMode: true },
+      { questions: [], researchMode: 'quick', researchModeReason: 'Narrow question' },
+    )
+    const guidedSchema = schemaFromPrompt(guided.prompt)
+    assert.deepEqual(guidedSchema.required, ['questions', 'researchMode', 'researchModeReason'])
+    assert.deepEqual(guidedSchema.properties.researchMode.enum, ['quick', 'standard', 'deep'])
+    assert.match(guidedSchema.properties.questions.description, /Maximum 2/)
   })
 })

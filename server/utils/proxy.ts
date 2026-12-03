@@ -13,7 +13,7 @@
  * Coverage:
  * - fetch paths (AI SDK providers, Google PSE, you.com): explicit `proxyFetch`
  *   injection, all schemes supported.
- * - axios paths (Tavily / Firecrawl / CRW SDKs): via `HTTP_PROXY` /
+ * - Axios paths (Tavily / Firecrawl / CRW): via `HTTP_PROXY` /
  *   `HTTPS_PROXY` / `NO_PROXY` env applied by the Nitro plugin. axios cannot
  *   speak SOCKS, so SOCKS proxies only cover the fetch paths there.
  *
@@ -172,7 +172,7 @@ export function resolveProxyConfig(input: ProxyEnvInput = {}): ResolvedProxy | n
   }
 }
 
-/** True when the proxy scheme works for axios-based SDKs (Tavily/Firecrawl). */
+/** True when the proxy scheme works for the Axios paths used by Tavily, Firecrawl, and CRW. */
 export function isAxiosCompatibleProxy(proxy: ParsedProxy): boolean {
   return proxy.protocol === 'http:' || proxy.protocol === 'https:'
 }
@@ -412,7 +412,7 @@ export function createProxyFetch(resolved: ResolvedProxy): typeof fetch {
 }
 
 /**
- * Apply proxy env vars for axios-based SDKs (Tavily / Firecrawl / CRW).
+ * Apply proxy env vars for the Axios paths used by Tavily, Firecrawl, and CRW.
  * Only `http(s)` proxies are applied; axios cannot speak SOCKS.
  */
 export function applyAxiosProxyEnv(resolved: ResolvedProxy | null): {
@@ -424,7 +424,7 @@ export function applyAxiosProxyEnv(resolved: ResolvedProxy | null): {
   if (!isAxiosCompatibleProxy(proxy)) {
     return {
       applied: false,
-      reason: `${proxy.protocol}// proxy only covers fetch paths (AI, Google PSE, you.com); Tavily/Firecrawl axios SDKs need an http(s) proxy and will connect directly`,
+      reason: `${proxy.protocol}// proxy covers fetch paths. Tavily, Firecrawl, and CRW will connect directly. Use an HTTP(S) proxy for these providers.`,
     }
   }
   const auth = proxy.username
@@ -437,7 +437,7 @@ export function applyAxiosProxyEnv(resolved: ResolvedProxy | null): {
   for (const name of ['NO_PROXY', 'no_proxy']) {
     process.env[name] = noProxy
   }
-  return { applied: true, reason: `axios SDKs via ${proxy.redacted}` }
+  return { applied: true, reason: `Axios via ${proxy.redacted}` }
 }
 
 const fetchCache = new Map<string, typeof fetch>()

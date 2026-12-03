@@ -32,7 +32,15 @@ function mockModel(outputs: unknown[], prompts: string[] = []) {
   globals.getLanguageModel = () =>
     new MockLanguageModelV1({
       doStream: async (options) => {
-        prompts.push(JSON.stringify(options.prompt))
+        prompts.push(
+          options.prompt
+            .flatMap(({ content }) =>
+              typeof content === 'string'
+                ? [content]
+                : content.flatMap((part) => (part.type === 'text' ? [part.text] : [])),
+            )
+            .join('\n'),
+        )
         assert.ok(outputs.length, 'Unexpected extra model call')
         const output = JSON.stringify(outputs.shift())
         return {
@@ -67,6 +75,12 @@ async function run(
     ...extra,
   })
   return { result, steps }
+}
+
+function schemaFromPrompt(prompt: string) {
+  const schema = prompt.match(/JSON matching this JSON schema: ([^\n]+)/)?.[1]
+  assert.ok(schema)
+  return JSON.parse(schema)
 }
 
 describe('structured search execution', () => {
@@ -119,6 +133,46 @@ describe('structured search execution', () => {
     assert.match(prompts[0]!, /ONE angle/)
     assert.match(prompts[0]!, /models, products, and industry/)
     assert.match(prompts[1]!, /2026-09-06/)
+  })
+
+  it('sends Draft 7 schemas with the planner and extraction constraints intact', async () => {
+    const prompts: string[] = []
+    mockModel(
+      [
+        { queries: [{ ...plan, startDate: '2026-09-01', endDate: '2026-09-07' }] },
+        { learnings: [finding], relevantUrls: [url], followUpQuestions: [], rewriteQuery: null },
+      ],
+      prompts,
+    )
+    const { result } = await run(async () => [source])
+    assert.equal(result.learnings.length, 1)
+    const planner = schemaFromPrompt(prompts[0]!)
+    const extraction = schemaFromPrompt(prompts[1]!)
+    for (const schema of [planner, extraction]) {
+      assert.equal(schema.$schema, 'http://json-schema.org/draft-07/schema#')
+      assert.equal(schema.additionalProperties, false)
+    }
+    assert.deepEqual(planner.required, ['queries'])
+    const task = planner.properties.queries.items
+    assert.equal(task.additionalProperties, false)
+    assert.deepEqual(task.required, ['query', 'researchGoal'])
+    assert.equal(task.properties.query.minLength, 1)
+    assert.equal(task.properties.includeDomains.maxItems, 10)
+    const startDate = task.properties.startDate
+    assert.ok(new RegExp(startDate.pattern).test('2026-09-01'))
+    assert.ok(!new RegExp(startDate.pattern).test('9/1/2026'))
+
+    assert.deepEqual(extraction.required, ['learnings', 'relevantUrls', 'followUpQuestions'])
+    assert.equal(extraction.properties.readRequests.maxItems, 2)
+    assert.equal(extraction.properties.readRequests.items.properties.sourceId.type, 'integer')
+    assert.equal(extraction.properties.readRequests.items.properties.sourceId.minimum, 0)
+    assert.deepEqual(extraction.properties.learnings.items.required, ['url', 'quote', 'learning'])
+    assert.match(extraction.properties.learnings.items.properties.quote.description, /verbatim/)
+    const rewrite = extraction.properties.rewriteQuery
+    assert.deepEqual(rewrite.type ?? rewrite.anyOf.map(({ type }: { type: string }) => type), [
+      'string',
+      'null',
+    ])
   })
 
   it('rejects off-topic evidence, rewrites once, and freezes filters', async () => {

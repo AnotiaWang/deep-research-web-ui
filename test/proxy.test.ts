@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net'
 import { describe, it } from 'node:test'
+import { requestFirecrawl } from '../lib/core/firecrawl-request.ts'
 import {
   applyAxiosProxyEnv,
   createProxyFetch,
@@ -185,7 +189,7 @@ describe('axios proxy env', () => {
       const socks = applyAxiosProxyEnv(resolveProxyConfig({ proxyUrl: 'socks5h://u:p@h:1080' }))
       assert.equal(socks.applied, false)
       assert.equal(process.env.HTTP_PROXY, undefined)
-      assert.match(socks.reason, /axios/)
+      assert.match(socks.reason, /Use an HTTP\(S\) proxy/)
     } finally {
       process.env = saved
     }
@@ -212,5 +216,172 @@ describe('proxy failure sanitizing', () => {
     }
     assert.equal(cause?.config?.proxy?.auth, '(redacted)')
     assert.equal(cause?.config?.headers?.get?.('Authorization'), '(redacted)')
+  })
+})
+
+function listenOnLoopback(server: ReturnType<typeof createTcpServer>) {
+  server.listen(0, '127.0.0.1')
+  return once(server, 'listening').then(() => (server.address() as AddressInfo).port)
+}
+
+function closeServer(server: ReturnType<typeof createTcpServer>) {
+  return new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  )
+}
+
+function readSocketBytes(socket: Socket, length: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      socket.off('readable', read)
+      socket.off('close', close)
+    }
+    function close() {
+      cleanup()
+      reject(new Error('Socket closed during the test SOCKS5 handshake'))
+    }
+    function read() {
+      const bytes: Buffer | null = socket.read(length)
+      if (bytes === null) return
+      cleanup()
+      resolve(bytes)
+    }
+    socket.on('readable', read)
+    socket.once('close', close)
+    read()
+  })
+}
+
+describe('proxy transports over loopback', () => {
+  it('routes Firecrawl through the ambient HTTP proxy and honors NO_PROXY', async (t) => {
+    const saved = { ...process.env }
+    t.after(() => {
+      process.env = saved
+    })
+    const record = async (request: IncomingMessage) => ({
+      url: request.url,
+      method: request.method,
+      authorization: request.headers.authorization,
+      proxyAuthorization: request.headers['proxy-authorization'],
+      body: JSON.parse((await Array.fromAsync(request)).join('')),
+    })
+    const proxyRequests: Awaited<ReturnType<typeof record>>[] = []
+    const directRequests: Awaited<ReturnType<typeof record>>[] = []
+    const response = (value: string) => JSON.stringify({ success: true, data: { value } })
+    const origin = createServer(async (request, reply) => {
+      directRequests.push(await record(request))
+      reply.end(response('direct'))
+    })
+    const proxy = createServer(async (request, reply) => {
+      proxyRequests.push(await record(request))
+      reply.end(response('proxy'))
+    })
+    const originPort = await listenOnLoopback(origin)
+    const proxyPort = await listenOnLoopback(proxy)
+    t.after(async () => {
+      origin.closeAllConnections()
+      proxy.closeAllConnections()
+      await Promise.all([closeServer(origin), closeServer(proxy)])
+    })
+
+    const baseUrl = `http://127.0.0.1:${originPort}`
+    const proxyUrl = `http://fixture:password@127.0.0.1:${proxyPort}`
+    const params = { query: 'test query' }
+    const search = () =>
+      requestFirecrawl(baseUrl, 'test-key', 'search', params, AbortSignal.timeout(3_000))
+
+    applyAxiosProxyEnv(resolveProxyConfig({ proxyUrl, noProxy: 'other.invalid' }))
+    assert.deepEqual(await search(), { value: 'proxy' })
+    assert.deepEqual(proxyRequests, [
+      {
+        url: `${baseUrl}/v2/search`,
+        method: 'POST',
+        authorization: 'Bearer test-key',
+        proxyAuthorization: `Basic ${Buffer.from('fixture:password').toString('base64')}`,
+        body: params,
+      },
+    ])
+    assert.deepEqual(directRequests, [])
+
+    applyAxiosProxyEnv(resolveProxyConfig({ proxyUrl, noProxy: '127.0.0.1' }))
+    assert.deepEqual(await search(), { value: 'direct' })
+    assert.equal(proxyRequests.length, 1)
+    assert.deepEqual(directRequests, [
+      {
+        url: '/v2/search',
+        method: 'POST',
+        authorization: 'Bearer test-key',
+        proxyAuthorization: undefined,
+        body: params,
+      },
+    ])
+  })
+
+  it('resolves the origin through a SOCKS5 proxy and cancels an in-flight request', async (t) => {
+    const origin = createServer((request, response) => {
+      if (request.url === '/ready') response.end('through SOCKS5')
+    })
+    const originPort = await listenOnLoopback(origin)
+    const requestedHosts: string[] = []
+    const sockets = new Set<Socket>()
+    const proxy = createTcpServer((client) => {
+      sockets.add(client)
+      client.on('error', () => {})
+      client.once('close', () => sockets.delete(client))
+      void (async () => {
+        const greeting = await readSocketBytes(client, 2)
+        assert.equal(greeting[0], 5)
+        assert.ok((await readSocketBytes(client, greeting[1]!)).includes(0))
+        client.write(Buffer.from([5, 0])) // No authentication required.
+
+        const connectRequest = await readSocketBytes(client, 5)
+        assert.deepEqual(connectRequest.subarray(0, 4), Buffer.from([5, 1, 0, 3]))
+        requestedHosts.push((await readSocketBytes(client, connectRequest[4]!)).toString())
+        assert.equal((await readSocketBytes(client, 2)).readUInt16BE(), originPort)
+
+        // The fixture always relays to the test server on loopback.
+        const target = connect(originPort, '127.0.0.1')
+        client.once('close', () => target.destroy())
+        target.once('error', (error) => client.destroy(error))
+        await once(target, 'connect')
+        client.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
+        client.pipe(target).pipe(client)
+      })().catch((error: Error) => client.destroy(error))
+    })
+    const proxyPort = await listenOnLoopback(proxy)
+    t.after(async () => {
+      for (const socket of sockets) socket.destroy()
+      origin.closeAllConnections()
+      await Promise.all([closeServer(origin), closeServer(proxy)])
+    })
+
+    const proxyFetch = createProxyFetch(
+      resolveProxyConfig({
+        proxyUrl: `socks5h://127.0.0.1:${proxyPort}`,
+        noProxy: 'other.invalid',
+      })!,
+    )
+    const hostname = 'proxy-fixture.invalid'
+    const originUrl = `http://${hostname}:${originPort}`
+    const response = await proxyFetch(`${originUrl}/ready`, { signal: AbortSignal.timeout(3_000) })
+    assert.equal(await response.text(), 'through SOCKS5')
+    assert.deepEqual(requestedHosts, [hostname])
+
+    const controller = new AbortController()
+    const timeout = AbortSignal.timeout(3_000)
+    const pendingRequest = once(origin, 'request', { signal: timeout })
+    const aborted = assert.rejects(
+      proxyFetch(`${originUrl}/pending`, {
+        signal: AbortSignal.any([controller.signal, timeout]),
+      }),
+      { name: 'AbortError' },
+    )
+    const [incoming, pendingResponse]: [IncomingMessage, ServerResponse] =
+      (await pendingRequest) as [IncomingMessage, ServerResponse]
+    assert.equal(incoming.url, '/pending')
+    const closed = once(pendingResponse, 'close', { signal: timeout })
+    controller.abort()
+    await aborted
+    await closed
   })
 })

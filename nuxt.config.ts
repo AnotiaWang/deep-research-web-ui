@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url'
 import { version as projVersion } from './public/version.json'
 
 function positiveInteger(value: string | undefined, fallback: number) {
@@ -93,35 +92,6 @@ export default defineNuxtConfig({
           },
         },
       },
-    },
-  },
-
-  hooks: {
-    // The Firecrawl SDK dynamically imports Node-only `undici` for its
-    // websocket job watcher, which the browser `search()` path never uses.
-    // Alias it to an empty stub in the *client* build so Rollup can bundle the
-    // SDK without trying to resolve undici. Server (Nitro) keeps the real one.
-    // Deprecated hook: Nuxt 5 shares one Vite config across environments, so this
-    // must move to a plugin using `applyToEnvironment` when upgrading.
-    // The config is typed Readonly; Nuxt always creates the nested plugins/resolve.
-    'vite:extendConfig'(config, { isClient }) {
-      if (isClient) {
-        config.plugins?.push({
-          name: 'tavily-tokenizer',
-          enforce: 'pre',
-          resolveId(source, importer) {
-            if (source === 'js-tiktoken' && importer?.includes('/@tavily/core/')) {
-              return fileURLToPath(new URL('./build/tavily-tokenizer.ts', import.meta.url))
-            }
-          },
-        })
-        if (config.resolve) {
-          config.resolve.alias = {
-            ...config.resolve.alias,
-            undici: fileURLToPath(new URL('./build/undici-browser-stub.ts', import.meta.url)),
-          }
-        }
-      }
     },
   },
 

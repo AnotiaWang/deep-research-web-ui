@@ -1,5 +1,6 @@
 import { generateFeedback } from '~~/lib/core/feedback'
 import type { ConfigAi } from '~~/shared/types/config'
+import { z } from 'zod'
 import { feedbackRequestSchema } from '~~/shared/utils/research-input'
 import { toClientErrorMessage } from '~~/shared/utils/redact'
 import { getServerProxyFetch, proxyEnvFromRuntimeConfig } from '~~/server/utils/proxy'
@@ -16,7 +17,7 @@ export default defineEventHandler(async (event) => {
     throw createError({
       statusCode: 400,
       statusMessage: 'Invalid feedback request parameters',
-      data: parsedBody.error.flatten(),
+      data: z.flattenError(parsedBody.error),
     })
   }
   const { query, language, numQuestions, suggestResearchMode } = parsedBody.data

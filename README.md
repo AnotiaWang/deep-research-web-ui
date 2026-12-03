@@ -189,8 +189,8 @@ NUXT_NO_PROXY=localhost,127.0.0.1,::1
 ```
 
 - Supported schemes: `http`, `https`, `socks5`, `socks5h`, `socks`.
-- `http(s)` proxies cover everything: AI providers, Google PSE, you.com, Serply, Parallel, Keenable, and the Tavily / Firecrawl / CRW SDKs.
-- `socks*` proxies cover AI providers, Google PSE, you.com, Serply, Parallel and Keenable; the Tavily / Firecrawl / CRW SDKs (axios-based) cannot speak SOCKS and will connect directly. Use the `http://` endpoint of the same proxy (same credentials on most providers) for full coverage.
+- `http(s)` proxies cover everything: AI providers, Google PSE, you.com, Serply, Parallel, Keenable, Tavily, Firecrawl, and CRW.
+- `socks*` proxies cover AI providers, Google PSE, you.com, Serply, Parallel and Keenable. Tavily, Firecrawl, and CRW use Axios and connect directly with a SOCKS proxy configured. Use the `http://` endpoint of the same proxy (same credentials on most providers) for full coverage.
 - `NUXT_NO_PROXY` accepts `*`, exact hosts and parent domains (`example.com` also matches `api.example.com`). Local AI gateways (Ollama, LiteLLM) and self-hosted scrapers stay direct via the default list.
 - Standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` env vars are honored as fallback when `NUXT_PROXY_URL` is unset.
 - Proxy credentials are redacted in logs.
@@ -203,10 +203,10 @@ NUXT_NO_PROXY=localhost,127.0.0.1,::1
 If your server needs geo-targeted or rotating egress IPs, run the deployment behind a standard HTTP/SOCKS5 proxy. Example with Helodata:
 
 ```bash
-# Full coverage: AI + Google PSE + you.com + Tavily/Firecrawl SDKs
+# Full coverage: AI + Google PSE + you.com + Tavily/Firecrawl
 NUXT_PROXY_URL="http://YOUR_HELODATA_USERNAME:YOUR_HELODATA_PASSWORD@gate.helodata.io:7777"
 # Or SOCKS5: AI + Google PSE + you.com
-# (Tavily/Firecrawl SDKs can't speak SOCKS and will connect directly)
+# (Tavily/Firecrawl connect directly)
 NUXT_PROXY_URL="socks5h://YOUR_HELODATA_USERNAME:YOUR_HELODATA_PASSWORD@gate.helodata.io:7777"
 docker run -p 3000:3000 \
   -e NUXT_PUBLIC_SERVER_MODE=true \
