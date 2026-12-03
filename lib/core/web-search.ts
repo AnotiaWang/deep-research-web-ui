@@ -10,6 +10,7 @@ import axios from 'axios'
 import type { Document, SearchResultWeb, SearchResultNews } from '@mendable/firecrawl-js'
 import type { TavilyExtractResponse, TavilySearchResponse } from '@tavily/core'
 import {
+  isWithinSearchDomain,
   searchConstraintsSchema,
   resolveSearchPlan,
   type SearchConstraints,
@@ -541,15 +542,27 @@ export async function searchWeb(
     case 'crw':
       return searchWithFirecrawlCompatible(config, query, options)
     case 'google-pse':
-      return searchWithGooglePse(config, query, options)
+    case 'keenable': {
+      const search = config.provider === 'google-pse' ? searchWithGooglePse : searchWithKeenable
+      const results = await search(config, query, options)
+      const domains = options.includeDomains?.map((domain) => domain.toLowerCase())
+      if (!domains || domains.length < 2) return results
+      // These providers accept one native site filter. Enforce multi-domain scope on the response.
+      return results.filter((result) => {
+        try {
+          const hostname = new URL(result.url).hostname.replace(/\.$/, '')
+          return domains.some((domain) => isWithinSearchDomain(hostname, domain))
+        } catch {
+          return false
+        }
+      })
+    }
     case 'youcom':
       return searchWithYoucom(config, query, options)
     case 'parallel':
       throw new Error('Parallel Search MCP requires Server Mode (NUXT_PUBLIC_SERVER_MODE=true).')
     case 'serply':
       return searchWithSerply(config, query, options)
-    case 'keenable':
-      return searchWithKeenable(config, query, options)
     case 'tavily':
     default:
       return searchWithTavily(config, query, options)

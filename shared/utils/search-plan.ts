@@ -65,6 +65,11 @@ function constrainTimeWindow(
   return { timeRange: scope.timeRange }
 }
 
+/** Match lower-case hostnames at a DNS label boundary. */
+export function isWithinSearchDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`)
+}
+
 function constrainDomains(domains: string[] | undefined, scope: string[] | undefined) {
   if (!scope?.length) return
   const allowedDomains = scope.map((domain) => domain.toLowerCase())
@@ -72,14 +77,17 @@ function constrainDomains(domains: string[] | undefined, scope: string[] | undef
   for (const domain of domains ?? []) {
     const name = domain.toLowerCase()
     for (const allowed of allowedDomains) {
-      if (name === allowed || name.endsWith(`.${allowed}`)) matches.add(name)
-      else if (allowed.endsWith(`.${name}`)) matches.add(allowed)
+      if (isWithinSearchDomain(name, allowed)) matches.add(name)
+      else if (isWithinSearchDomain(allowed, name)) matches.add(allowed)
     }
   }
   if (!matches.size) return scope
   // A matched parent already covers any of its matched subdomains.
   return [...matches]
-    .filter((domain, _, all) => !all.some((parent) => domain.endsWith(`.${parent}`)))
+    .filter(
+      (domain, _, all) =>
+        !all.some((parent) => parent !== domain && isWithinSearchDomain(domain, parent)),
+    )
     .slice(0, maxSearchDomains)
 }
 

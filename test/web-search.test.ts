@@ -29,6 +29,50 @@ import { buildSearchFilters, mapFirecrawlResults, searchWeb } from '../lib/core/
 import { searchPlanSchema, resolveSearchPlan } from '../shared/utils/search-plan.ts'
 
 describe('provider search filters', () => {
+  it('keeps multi-domain PSE and Keenable results within the effective search scope', async () => {
+    const plan = resolveSearchPlan(
+      {
+        query: 'rail timetable',
+        researchGoal: '',
+        includeDomains: ['archive.example', 'records.example'],
+      },
+      undefined,
+      { includeDomains: ['east.archive.example', 'records.example'] },
+    )
+    assert.deepEqual(plan.includeDomains, ['east.archive.example', 'records.example'])
+    const allowed = ['https://timetables.east.archive.example/2026', 'https://records.example/rail']
+    const urls = [
+      'https://archive.example/rail',
+      'https://notrecords.example/rail',
+      'https://records.example.outside.example/rail',
+      'invalid-url',
+      ...allowed,
+    ]
+    for (const provider of ['google-pse', 'keenable'] as const) {
+      const notices: string[][] = []
+      const results = await searchWeb(
+        {
+          provider,
+          apiKey: 'test-only',
+          googlePseId: 'test-only',
+          fetch: async () =>
+            Response.json({
+              items: urls.map((link) => ({ link, snippet: 'Search result' })),
+              results: urls.map((url) => ({ url, snippet: 'Search result' })),
+            }),
+        },
+        plan.query,
+        { ...plan, maxResults: urls.length, onNotice: (value) => notices.push(value) },
+      )
+      assert.deepEqual(
+        results.map((result) => result.url),
+        allowed,
+        provider,
+      )
+      assert.deepEqual(notices, [['domains']], provider)
+    }
+  })
+
   it('maps news, time and domains to Tavily and Firecrawl native filters', () => {
     const options = {
       intent: 'news' as const,
