@@ -87,6 +87,20 @@ describe('rate-limit utilities', () => {
       5_000,
     )
     assert.equal(
+      getRateLimitDelayMs(
+        {
+          response: {
+            status: 429,
+            headers: { 'retry-after': new Date(now() + 90_000).toUTCString() },
+          },
+          details: { retryAfterSeconds: 1 },
+        },
+        0,
+        { now },
+      ),
+      90_000,
+    )
+    assert.equal(
       getRateLimitDelayMs({ status: 429, message: 'Rate limit exceeded' }, 2, {
         baseDelayMs: 500,
         now,
@@ -203,6 +217,87 @@ describe('createRequestLimiter', () => {
 })
 
 describe('self-hosted Firecrawl concurrency and rate-limit enforcement', () => {
+  for (const endpoint of ['search', 'scrape'] as const) {
+    it(
+      `cancels an in-flight ${endpoint} before starting the next request`,
+      { timeout: 5_000 },
+      async () => {
+        let firstRequestStarted!: () => void
+        const started = new Promise<void>((resolve) => {
+          firstRequestStarted = resolve
+        })
+        let firstConnectionClosed = false
+        let requests = 0
+        const controller = new AbortController()
+
+        await withServer(
+          async (req, res) => {
+            for await (const _chunk of req) {
+              // Drain the request body.
+            }
+            if (++requests === 1) {
+              assert.equal(req.url, `/v2/${endpoint}`)
+              res.once('close', () => {
+                firstConnectionClosed = true
+              })
+              firstRequestStarted()
+              return
+            }
+            assert.equal(firstConnectionClosed, true)
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify({ success: true, data: { web: [] } }))
+          },
+          async (apiBase) => {
+            const search = createWebSearch({ provider: 'firecrawl', apiBase, concurrencyLimit: 1 })
+            const first =
+              endpoint === 'search'
+                ? search('first query', { signal: controller.signal })
+                : search.readSource!('https://example.com/source', { signal: controller.signal })
+            const rejected = assert.rejects(first, { name: 'AbortError' })
+            await started
+            const second = search('next query', {})
+            controller.abort()
+            await rejected
+            assert.deepEqual(await second, [])
+            assert.equal(requests, 2)
+          },
+        )
+      },
+    )
+  }
+
+  it(
+    'honors a Retry-After header from the real Firecrawl HTTP response',
+    { timeout: 8_000 },
+    async () => {
+      const startedAt: number[] = []
+      await withServer(
+        async (req, res) => {
+          for await (const _chunk of req) {
+            // Drain the request body.
+          }
+          startedAt.push(performance.now())
+          res.setHeader('Content-Type', 'application/json')
+          if (startedAt.length === 1) {
+            res.writeHead(429, { 'Retry-After': '2' })
+            res.end(JSON.stringify({ success: false, error: 'Rate limit exceeded' }))
+            return
+          }
+          res.end(JSON.stringify({ success: true, data: { web: [] } }))
+        },
+        async (apiBase) => {
+          const search = createWebSearch({ provider: 'firecrawl', apiBase, concurrencyLimit: 1 })
+          assert.deepEqual(await search('query', {}), [])
+          assert.equal(startedAt.length, 2)
+          assert.ok(
+            startedAt[1]! - startedAt[0]! >= 1_950,
+            'retried before the Retry-After deadline',
+          )
+        },
+      )
+    },
+  )
+
   it('enforces concurrencyLimit across search and readSource and retries HTTP 429', async () => {
     let inFlight = 0
     let peakInFlight = 0

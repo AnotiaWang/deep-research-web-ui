@@ -188,7 +188,7 @@ describe('search plan validation', () => {
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 
-it('sends Firecrawl native news filters through the installed SDK and consumes its news response', async () => {
+it('sends Firecrawl native news filters and consumes its news response', async () => {
   let request: any
   const server = createServer(async (req, res) => {
     let body = ''
@@ -283,7 +283,7 @@ it('extracts Tavily page text through the installed SDK and handles failed page 
   assert.equal(createReadSource({ provider: 'crw' }), undefined)
 })
 
-it('scrapes Firecrawl markdown through the installed SDK using the configured API base', async () => {
+it('scrapes Firecrawl markdown using the configured API base', async () => {
   const server = createServer(async (req, res) => {
     let raw = ''
     for await (const chunk of req) raw += chunk

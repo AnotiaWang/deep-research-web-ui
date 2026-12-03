@@ -1,4 +1,5 @@
 import { type ReadSourceFunction } from '~~/lib/core/read-source'
+import { requestFirecrawl } from '~~/lib/core/firecrawl-request'
 import {
   buildKeenableFilters,
   createKeenableReadSource,
@@ -6,11 +7,7 @@ import {
 } from '~~/lib/core/keenable-search'
 import { createRequestLimiter } from '~~/lib/core/rate-limit'
 import { tavily } from '@tavily/core'
-import Firecrawl, {
-  type Document,
-  type SearchResultWeb,
-  type SearchResultNews,
-} from '@mendable/firecrawl-js'
+import type { Document, SearchResultWeb, SearchResultNews } from '@mendable/firecrawl-js'
 import {
   searchConstraintsSchema,
   resolveSearchPlan,
@@ -49,8 +46,8 @@ export type WebSearchConfig = {
   tavilySearchTopic?: 'general' | 'news' | 'finance'
   /**
    * Custom fetch implementation (server-only). Used to route Google PSE /
-   * you.com / Serply / Keenable requests through an outbound proxy. Tavily/Firecrawl SDKs
-   * (axios-based) pick up `HTTP(S)_PROXY` env instead. Never set in the browser.
+   * you.com / Serply / Keenable requests through an outbound proxy. The Axios
+   * paths for Tavily and Firecrawl use `HTTP(S)_PROXY` instead. Never set in the browser.
    */
   fetch?: typeof fetch
 }
@@ -107,6 +104,7 @@ export function mapFirecrawlResults(
   items: Array<Document | SearchResultWeb | SearchResultNews> | undefined,
 ): WebSearchResult[] {
   return (items ?? []).flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
     const r = item as Document & SearchResultWeb & SearchResultNews
     const url = r.url ?? r.metadata?.sourceURL
     const content = r.markdown || r.snippet || r.description
@@ -231,25 +229,28 @@ async function searchWithFirecrawlCompatible(
     throw new Error(`API base URL is required for provider ${config.provider}`)
   }
 
-  const fc = new Firecrawl({
-    apiKey: config.apiKey,
+  if (!query.trim()) throw new Error('Query cannot be empty')
+  const maxResults = options.maxResults ?? 5
+  if (maxResults <= 0) throw new Error('limit must be positive')
+  const results = await requestFirecrawl<{
+    web?: Array<Document | SearchResultWeb>
+    news?: Array<Document | SearchResultNews>
+  }>(
     apiUrl,
-  })
-
-  // v2 SDK: `search` throws on error and returns results grouped by
-  // source (`web`/`news`/`images`); `maxResults` was renamed to `limit`.
-  const results = await abortable(
-    fc.search(query, {
+    config.apiKey,
+    'search',
+    {
+      query,
       ...buildSearchFilters(config.provider, options).firecrawl,
-      limit: options.maxResults ?? 5,
+      limit: maxResults,
       scrapeOptions: {
         formats: ['markdown'],
       },
-    }),
+    },
     options.signal,
   )
 
-  return mapFirecrawlResults([...(results.web ?? []), ...(results.news ?? [])])
+  return mapFirecrawlResults([...(results?.web ?? []), ...(results?.news ?? [])])
 }
 
 async function searchWithGooglePse(
@@ -549,19 +550,20 @@ export function createReadSource(config: WebSearchConfig): ReadSourceFunction | 
   if (config.provider === 'keenable') return createKeenableReadSource(config)
   if (config.provider === 'firecrawl')
     return async (url, { signal }) => {
-      const client = new Firecrawl({
-        apiKey: config.apiKey,
-        apiUrl: resolveWebSearchApiBase('firecrawl', config.apiBase),
-      })
-      const result = await abortable(
-        client.scrape(url, {
+      if (!url.trim()) throw new Error('URL cannot be empty')
+      const result = await requestFirecrawl<Document>(
+        config.apiBase || FIRECRAWL_DEFAULT_API_BASE,
+        config.apiKey,
+        'scrape',
+        {
+          url: url.trim(),
           formats: ['markdown'],
           onlyMainContent: true,
           timeout: 15_000,
-        }),
+        },
         signal,
       )
-      if (!result.markdown) return undefined
+      if (!result?.markdown) return undefined
       return {
         url,
         finalUrl: result.metadata?.sourceURL ?? url,

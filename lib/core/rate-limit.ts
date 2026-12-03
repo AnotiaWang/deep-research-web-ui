@@ -61,7 +61,10 @@ function parseRetryAfterHeader(header: unknown, now: () => number): number | und
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
   if (!trimmed) return undefined
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed) * 1_000
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const delay = Number(trimmed) * 1_000
+    return Number.isFinite(delay) ? delay : undefined
+  }
   const dateMs = Date.parse(trimmed)
   return Number.isFinite(dateMs) ? Math.max(0, dateMs - now()) : undefined
 }
@@ -93,7 +96,7 @@ function parseRetryAfterMessage(message: unknown): number | undefined {
   return amount * 1_000
 }
 
-function parseRetryAfterMs(error: unknown, now: () => number): number | undefined {
+function parseRetryAfterMs(error: unknown, now: () => number) {
   let current = error
   for (let depth = 0; current && typeof current === 'object' && depth < 5; depth++) {
     const value = current as {
@@ -105,19 +108,19 @@ function parseRetryAfterMs(error: unknown, now: () => number): number | undefine
       }
       cause?: unknown
     }
-    const fromDetails =
-      parseRetryAfterPayload(value.details) ?? parseRetryAfterPayload(value.response?.data)
-    if (fromDetails !== undefined) return fromDetails
-
     const headers = value.response?.headers
     const fromHeader = parseRetryAfterHeader(
       headers?.['retry-after'] ?? headers?.['Retry-After'],
       now,
     )
-    if (fromHeader !== undefined) return fromHeader
+    if (fromHeader !== undefined) return { delay: fromHeader, fromHeader: true }
+
+    const fromDetails =
+      parseRetryAfterPayload(value.details) ?? parseRetryAfterPayload(value.response?.data)
+    if (fromDetails !== undefined) return { delay: fromDetails, fromHeader: false }
 
     const fromMessage = parseRetryAfterMessage(value.message)
-    if (fromMessage !== undefined) return fromMessage
+    if (fromMessage !== undefined) return { delay: fromMessage, fromHeader: false }
 
     current = value.cause
   }
@@ -134,11 +137,11 @@ export function getRateLimitDelayMs(
   const maxDelayMs = options?.maxDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS
   const now = options?.now ?? Date.now
   const hinted = parseRetryAfterMs(error, now)
-  const delay = hinted !== undefined ? hinted : baseDelayMs * 2 ** Math.max(0, attempt)
-  return Math.min(maxDelayMs, Math.max(0, Math.ceil(delay)))
+  const delay = hinted?.delay ?? baseDelayMs * 2 ** Math.max(0, attempt)
+  return Math.max(0, Math.ceil(hinted?.fromHeader ? delay : Math.min(maxDelayMs, delay)))
 }
 
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   throwIfAborted(signal)
   if (ms <= 0) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
@@ -150,10 +153,13 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
         reject(error)
       }
     }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
+    const timer = setTimeout(
+      () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      Math.min(ms, 2_147_483_647),
+    )
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
