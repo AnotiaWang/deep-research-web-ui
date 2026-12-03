@@ -200,6 +200,10 @@
       "authentication": {
         "title": "Search access denied",
         "description": "Check the search provider's API key and permissions before retrying."
+      },
+      "network": {
+        "title": "Connection failed",
+        "description": "Could not reach the search provider. Check your network or proxy, switch search providers, or use Server Mode."
       }
     },
     "followUpQuestions": "Follow-up Questions",
@@ -421,6 +425,14 @@
       "clarificationTag": "Clarified"
     },
     "activity": {
+      "badges": {
+        "queued": "Queued",
+        "searching": "Searching",
+        "reading": "Reading",
+        "extracting": "Extracting",
+        "error": "Failed",
+        "no_evidence": "No verified evidence"
+      },
       "planTitle": "Research plan",
       "searching": "Searching \"{query}\"…",
       "searched": "Searched \"{query}\"",

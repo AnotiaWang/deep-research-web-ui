@@ -2,12 +2,12 @@
   import '@vue-flow/core/dist/style.css'
   import '@vue-flow/core/dist/theme-default.css'
   import '@vue-flow/controls/dist/style.css'
-  import dagre from '@dagrejs/dagre'
   import { Background } from '@vue-flow/background'
   import { ControlButton, Controls } from '@vue-flow/controls'
   import { Position, VueFlow, useVueFlow, type Edge, type Node } from '@vue-flow/core'
   import type { ResearchGraphNode, ResearchGraphSnapshot } from '~~/shared/types/agent-thread'
   import type { ResearchLearning } from '~~/shared/types/research-session'
+  import { useWorkspaceGraphPositions } from '~/utils/workspace-graph-layout'
   import GraphNode from './GraphNode.vue'
   import GraphNodeInspector from './GraphNodeInspector.vue'
 
@@ -49,20 +49,14 @@
     props.graph.nodes.find(({ id }) => id === props.selectedNodeId),
   )
   const runningStatuses = new Set(['searching', 'reading', 'extracting'])
-  const layoutKey = computed(() =>
-    JSON.stringify({
-      nodes: props.graph.nodes.map(({ id }) => id),
-      edges: props.graph.edges.map(({ source, target }) => [source, target]),
-    }),
-  )
-  const positions = shallowRef(new Map<string, { x: number; y: number }>())
+  const positions = useWorkspaceGraphPositions(() => props.graph)
   const nodesById = computed(() => new Map(props.graph.nodes.map((node) => [node.id, node])))
   const flowNodes = computed<GraphFlowNode[]>(() =>
     props.graph.nodes.map((node) => ({
       id: node.id,
       type: 'search',
       data: node,
-      position: positions.value.get(node.id) ?? { x: 0, y: 0 },
+      position: positions.value.get(node.id)!,
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
     })),
@@ -81,27 +75,6 @@
         },
       ]
     }),
-  )
-
-  watch(
-    layoutKey,
-    () => {
-      const layout = new dagre.graphlib.Graph()
-        .setGraph({ rankdir: 'LR', nodesep: 28, ranksep: 48 })
-        .setDefaultEdgeLabel(() => ({}))
-      const width = 220
-      const height = 56
-      for (const { id } of props.graph.nodes) layout.setNode(id, { width, height })
-      for (const { source, target } of flowEdges.value) layout.setEdge(source, target)
-      dagre.layout(layout)
-      positions.value = new Map(
-        layout.nodes().map((id) => {
-          const { x, y } = layout.node(id)
-          return [id, { x: x - width / 2, y: y - height / 2 }]
-        }),
-      )
-    },
-    { immediate: true },
   )
 
   async function focusNode(nodeId: string) {

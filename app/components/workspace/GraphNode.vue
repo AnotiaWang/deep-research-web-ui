@@ -6,8 +6,9 @@
     ResearchGraphNodeStatus,
   } from '~~/shared/types/agent-thread'
 
-  defineProps<{ node: ResearchGraphNode; selected?: boolean }>()
+  const props = defineProps<{ node: ResearchGraphNode; selected?: boolean }>()
   const emit = defineEmits<{ select: [nodeId: string] }>()
+  const { t } = useI18n()
   const icons: Record<ResearchGraphNodeKind, string> = {
     root: 'i-lucide-compass',
     search: 'i-lucide-search',
@@ -25,6 +26,14 @@
     error: 'text-[var(--ws-accent-error)]',
     interrupted: 'text-[var(--ws-ink-muted)]',
   }
+  const statusLabel = computed(() => {
+    const { status, searchFailureReason } = props.node
+    if (status === 'completed') return
+    if (status === 'interrupted') return t('workspace.status.interrupted')
+    if (status === 'error' && searchFailureReason)
+      return t(`webBrowsing.searchFailures.${searchFailureReason}.title`)
+    return t(`workspace.activity.badges.${status}`)
+  })
 </script>
 
 <template>
@@ -38,12 +47,25 @@
     <Handle type="target" :position="Position.Left" class="pointer-events-none opacity-0" />
     <span class="mb-0.5 flex items-center justify-between gap-2">
       <UIcon :name="icons[node.kind]" class="size-3.5 shrink-0" :class="colors[node.status]" />
-      <span
-        v-if="node.verifiedCount > 0"
-        class="rounded bg-[var(--ws-accent-verified-soft)] px-1.5 text-[11px] font-medium tabular-nums text-[var(--ws-accent-verified)]"
-        :aria-label="$t('workspace.activity.evidenceCount', { count: node.verifiedCount })"
-        >{{ node.verifiedCount }}</span
-      >
+      <span class="flex min-w-0 items-center gap-1">
+        <span
+          v-if="statusLabel"
+          class="truncate rounded bg-[var(--ws-surface-subtle)] px-1.5 text-[11px] leading-4"
+          :class="
+            ['searching', 'reading', 'extracting'].includes(node.status)
+              ? 'text-[var(--ws-accent-run)]'
+              : colors[node.status]
+          "
+          :title="statusLabel"
+          >{{ statusLabel }}</span
+        >
+        <span
+          v-if="node.verifiedCount > 0"
+          class="shrink-0 rounded bg-[var(--ws-accent-verified-soft)] px-1.5 text-[11px] leading-4 font-medium tabular-nums text-[var(--ws-accent-verified)]"
+          :aria-label="$t('workspace.activity.evidenceCount', { count: node.verifiedCount })"
+          >{{ node.verifiedCount }}</span
+        >
+      </span>
     </span>
     <span
       class="line-clamp-2 text-xs leading-snug font-medium break-words text-[var(--ws-ink)]"

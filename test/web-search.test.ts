@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import axios, { AxiosError } from 'axios'
 import { resolveWebSearchApiBase } from '../lib/core/web-search.ts'
+import { getSearchFailureReason } from '../shared/utils/search-failure.ts'
 
 describe('resolveWebSearchApiBase', () => {
   it('uses Firecrawl default when apiBase is missing', () => {
@@ -403,9 +404,11 @@ it('passes cancellation to Tavily search and extraction HTTP requests', async (t
     const { promise: started, resolve: markStarted } = Promise.withResolvers<void>()
     axios.defaults.adapter = async (request) => {
       markStarted()
-      assert.equal(request.signal, controller.signal)
+      const signal = request.signal as AbortSignal
+      if (request.url?.endsWith('/extract')) assert.equal(signal, controller.signal)
+      else assert.equal(request.timeout, 25_000)
       return new Promise((_, reject) => {
-        controller.signal.addEventListener('abort', () => reject(new AxiosError('Canceled')), {
+        signal.addEventListener('abort', () => reject(new AxiosError('Canceled')), {
           once: true,
         })
       })
@@ -415,6 +418,92 @@ it('passes cancellation to Tavily search and extraction HTTP requests', async (t
     controller.abort()
     await assert.rejects(pending, { name: 'AbortError' })
   }
+})
+
+it(
+  'bounds all six slow search requests and preserves caller cancellation',
+  { timeout: 3000 },
+  async (t) => {
+    const previousAdapter = axios.defaults.adapter
+    t.after(() => {
+      axios.defaults.adapter = previousAdapter
+    })
+    for (const provider of [
+      'tavily',
+      'google-pse',
+      'youcom',
+      'serply',
+      'exa',
+      'keenable',
+    ] as const) {
+      for (const phase of ['headers', 'body', 'caller'] as const) {
+        // Axios resolves only after the whole body, so its adapter represents both phases.
+        if (provider === 'tavily' && phase === 'body') continue
+        const deadline = new AbortController()
+        const caller = new AbortController()
+        const timeout = t.mock.method(AbortSignal, 'timeout', (ms) => {
+          assert.equal(ms, 25_000)
+          return deadline.signal
+        })
+        const { promise: reached, resolve: markReached } = Promise.withResolvers<AbortSignal>()
+        const pending = () => new Promise<never>(() => {})
+        axios.defaults.adapter = (request) => {
+          assert.equal(request.timeout, 25_000)
+          markReached(request.signal as AbortSignal)
+          return pending()
+        }
+        const fetch: typeof globalThis.fetch = async (_input, init) => {
+          assert.ok(init?.signal)
+          const signal = init.signal
+          if (phase !== 'body') {
+            markReached(signal)
+            return pending()
+          }
+          const response = new Response()
+          response.json = () => {
+            markReached(signal)
+            return pending()
+          }
+          return response
+        }
+        try {
+          const search = searchWeb({ provider, apiKey: 'test', googlePseId: 'id', fetch }, 'test', {
+            signal: caller.signal,
+          })
+          const signal = await reached
+          const manual = phase === 'caller'
+          const reason = new DOMException('test', manual ? 'AbortError' : 'TimeoutError')
+          const rejected = assert.rejects(search, (error: unknown) => {
+            assert.equal(error, reason, `${provider}/${phase}`)
+            assert.equal(getSearchFailureReason(error), manual ? undefined : 'timeout')
+            return true
+          })
+          const controller = manual ? caller : deadline
+          controller.abort(reason)
+          await rejected
+          assert.equal(signal.reason, reason)
+          assert.equal(timeout.mock.callCount(), 1)
+          assert.equal(caller.signal.aborted, manual)
+        } finally {
+          timeout.mock.restore()
+        }
+      }
+    }
+  },
+)
+
+it('classifies a network disconnect while reading a successful search response', async () => {
+  const fetch: typeof globalThis.fetch = async () => {
+    const response = new Response()
+    response.json = async () => {
+      throw new TypeError('Failed to fetch')
+    }
+    return response
+  }
+  await assert.rejects(
+    searchWeb({ provider: 'serply', apiKey: 'test', fetch }, 'test'),
+    (error: unknown) => getSearchFailureReason(error) === 'network',
+  )
 })
 
 it('scrapes Firecrawl markdown using the configured API base', async () => {

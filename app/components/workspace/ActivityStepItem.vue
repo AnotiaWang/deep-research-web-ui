@@ -96,13 +96,27 @@
       searchAssessment ? [searchAssessment] : [],
     ),
   )
+  const failedNode = computed(
+    () =>
+      linkedNodes.value.find(
+        ({ status, searchFailureReason }) =>
+          status === 'error' && searchFailureReason === 'timeout',
+      ) ?? linkedNodes.value.find(({ status }) => status === 'error'),
+  )
   const failure = computed(() => {
-    const failed = linkedNodes.value.find((node) => node.status === 'error')
+    const failed = failedNode.value
     return failed?.searchFailureReason
       ? t(`webBrowsing.searchFailures.${failed.searchFailureReason}.description`)
       : toClientErrorMessage(
           failed?.error || props.part.outputSummary?.message || t('webBrowsing.nodeFailed'),
         )
+  })
+  const statusLabel = computed(() => {
+    if (status.value === 'interrupted') return
+    const reason = failedNode.value?.searchFailureReason
+    if (reason) return t(`webBrowsing.searchFailures.${reason}.title`)
+    if (failedNode.value || status.value === 'error') return t('workspace.activity.badges.error')
+    if (status.value === 'no_evidence') return t('workspace.activity.badges.no_evidence')
   })
   const verified = computed(() => props.part.outputSummary?.verifiedLearningCount)
   const isReport = computed(
@@ -110,7 +124,9 @@
   )
   const version = computed(() => props.report?.version ?? props.part.outputSummary?.reportVersion)
   const label = computed(() => {
-    const running = status.value === 'running' || status.value === 'pending'
+    const running =
+      status.value === 'pending' ||
+      (status.value === 'running' && props.part.durationMs === undefined)
     switch (props.part.toolName) {
       case 'research_search':
         return t(running ? 'workspace.activity.searching' : 'workspace.activity.searched', {
@@ -167,13 +183,20 @@
         class="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--ws-ink-muted)]"
       >
         <span
-          v-if="verified !== undefined"
+          v-if="statusLabel"
+          class="max-w-[9rem] truncate font-sans"
+          :class="statusColors[failedNode ? 'error' : status]"
+          :title="statusLabel"
+          >{{ statusLabel }}</span
+        >
+        <span
+          v-if="verified !== undefined && (!statusLabel || verified > 0)"
           :class="verified > 0 && 'text-[var(--ws-accent-verified)]'"
           >{{ $t('workspace.activity.evidenceCount', { count: verified }) }}</span
         >
-        <span v-if="durationMs !== undefined"
-          >{{ n(durationMs / 1000, { maximumFractionDigits: 1 }) }}s</span
-        >
+        <span v-if="durationMs !== undefined">{{
+          n(durationMs / 1000, { style: 'unit', unit: 'second', maximumFractionDigits: 1 })
+        }}</span>
         <UIcon
           name="i-lucide-chevron-right"
           class="size-3.5 transition-transform duration-150"
@@ -247,9 +270,11 @@
           })
         }}
       </p>
-      <p v-if="status === 'error'" class="break-words text-[var(--ws-accent-error)]">{{
-        failure
-      }}</p>
+      <p
+        v-if="status !== 'interrupted' && (status === 'error' || failedNode)"
+        class="break-words text-[var(--ws-accent-error)]"
+        >{{ failure }}</p
+      >
       <p v-else-if="status === 'interrupted'" class="text-[var(--ws-ink-muted)]">{{
         $t('workspace.activity.interrupted')
       }}</p>

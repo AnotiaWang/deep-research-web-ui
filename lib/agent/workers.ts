@@ -41,7 +41,7 @@ import {
 } from '~~/shared/utils/report-revision'
 import { deduplicateLearnings } from '~~/shared/utils/research-learning'
 import { assessSearchLearnings } from '~~/shared/utils/search-assessment'
-import { getSearchFailureReason } from '~~/shared/utils/search-failure'
+import { getSearchFailureReason, type SearchFailureReason } from '~~/shared/utils/search-failure'
 import {
   resolveSearchPlan,
   searchPlanSchema,
@@ -118,6 +118,13 @@ export function runReadSourcesWorker(
 const finalExtractionSchema = searchResultTypeSchema.extend({
   relevantUrls: searchResultTypeSchema.shape.relevantUrls.unwrap(),
 })
+
+const searchFailureMessages: Record<SearchFailureReason, string> = {
+  timeout: 'The search provider did not respond in time.',
+  rate_limit: 'The search provider is rate limiting requests.',
+  authentication: 'The search provider denied access. Check the API key and permissions.',
+  network: 'Could not reach the search provider. Check the network or proxy, or switch providers.',
+}
 
 async function* runEvidenceWorker(
   input: SearchWorkerInput | ReadSourcesWorkerInput,
@@ -403,9 +410,11 @@ async function* runEvidenceWorker(
     }
     outcome.status = 'error'
     if (searchingWeb) outcome.searchFailureReason = getSearchFailureReason(error)
-    outcome.error = searchingWeb
-      ? 'The search provider request failed.'
-      : getStreamErrorMessage({ error })
+    outcome.error = outcome.searchFailureReason
+      ? searchFailureMessages[outcome.searchFailureReason]
+      : searchingWeb
+        ? 'The search provider request failed.'
+        : getStreamErrorMessage({ error })
     yield {
       type: 'worker_error',
       nodeId,

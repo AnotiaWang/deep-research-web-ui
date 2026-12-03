@@ -122,7 +122,8 @@ export const agentToolInputSchemas = {
 const definitions = {
   update_plan: {
     capability: 'canUpdatePlan',
-    description: 'Update the research plan and optionally apply the latest user scope constraints.',
+    description:
+      'Update the research plan and optionally apply the latest user scope constraints. When an entity needs verification, run a focused research_search first and wait for the result before calling this tool in a later batch.',
   },
   ask_user: {
     capability: 'canAskUser',

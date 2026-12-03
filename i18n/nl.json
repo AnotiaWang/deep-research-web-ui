@@ -200,6 +200,10 @@
       "authentication": {
         "title": "Toegang tot zoekdienst geweigerd",
         "description": "Controleer de API-sleutel en machtigingen van de zoekdienst en probeer het opnieuw."
+      },
+      "network": {
+        "title": "Verbinding mislukt",
+        "description": "De zoekdienst is niet bereikbaar. Controleer je netwerk of proxy, kies een andere zoekdienst of gebruik de servermodus."
       }
     },
     "followUpQuestions": "Vervolgvragen",
@@ -421,6 +425,14 @@
       "clarificationTag": "Verduidelijkt"
     },
     "activity": {
+      "badges": {
+        "queued": "In de wachtrij",
+        "searching": "Zoeken",
+        "reading": "Lezen",
+        "extracting": "Informatie ophalen",
+        "error": "Mislukt",
+        "no_evidence": "Geen geverifieerd bewijs"
+      },
       "planTitle": "Onderzoeksplan",
       "searching": "Zoeken naar \"{query}\"…",
       "searched": "Gezocht op \"{query}\"",

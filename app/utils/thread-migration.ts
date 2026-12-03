@@ -470,6 +470,8 @@ const threadImportSchema = z.looseObject({
               ]),
               input: record,
               status: z.enum(['pending', 'running', 'completed', 'error', 'interrupted']),
+              startedAtMs: count.optional(),
+              durationMs: count.optional(),
               linkedNodeIds: strings.optional(),
               outputSummary: z.looseObject({ message: text, toolResultPayload: record }).optional(),
             }),

@@ -439,6 +439,35 @@ it('gives the lead agent a UTC date, search caps, and distinct guidance by reque
   )
 })
 
+it('requires entity verification before planning in native and JSON modes, including steering', async () => {
+  const messages: AgentTurnRequest['messages'] = [
+    ...request.messages,
+    {
+      ...request.messages[0]!,
+      role: 'user',
+      kind: 'steering',
+      id: 'correction',
+      content: 'Check what Acme XR v12 is.',
+    },
+  ]
+  const native = await turn({ mode: 'tools', messages }, [...text('Answer.'), finish()])
+  const json = await turn({ mode: 'json', messages }, [...text('{"reply":"Answer."}'), finish()])
+  for (const { requests } of [native, json]) {
+    const system = requests[0]?.prompt.find(({ role }) => role === 'system')?.content
+    assert.match(system!, /one focused research_search to identify and verify it/)
+    assert.match(system!, /do not call update_plan in the same batch/)
+    assert.match(system!, /\[User Steering Update\].*search to verify it before replying/)
+    assert.match(system!, /verified workspace evidence already supports the answer/)
+    assert.match(system!, /state what could not be verified/)
+    assert.match(JSON.stringify(requests[0]?.prompt), /\[User Steering Update\].*Acme XR v12/)
+  }
+  const plan = native.requests[0]?.tools?.find(({ name }) => name === 'update_plan')
+  assert.match(
+    plan?.description ?? '',
+    /wait for the result before calling this tool in a later batch/,
+  )
+})
+
 function serverTransport(
   fetch: typeof globalThis.fetch,
   options: Partial<Parameters<typeof createServerAgentTransport>[0]> = {},

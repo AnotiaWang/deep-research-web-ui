@@ -92,6 +92,8 @@ export type AssistantMessagePart =
       toolName: AgentToolName
       input: Record<string, unknown>
       status: ToolRunStatus
+      startedAtMs?: number
+      durationMs?: number
       progress?: ToolProgressState
       outputSummary?: ToolOutputSummary
       linkedNodeIds?: string[]

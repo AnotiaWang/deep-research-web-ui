@@ -1,5 +1,6 @@
-import { abortable, isAbortError } from '~~/shared/utils/abort'
+import { abortable, isAbortError, throwIfAborted } from '~~/shared/utils/abort'
 import type { ReadSourceFunction } from '~~/lib/core/read-source'
+import { createSearchRequestSignal } from '~~/lib/core/search-request'
 import type { WebSearchConfig, WebSearchOptions } from '~~/lib/core/web-search'
 import type { SearchLimitation } from '~~/shared/utils/search-plan'
 import type { WebSearchResult } from '~~/shared/types/types'
@@ -99,6 +100,7 @@ export async function searchWithKeenable(
     max_results: Math.min(Math.max(maxResults, 1), MAX_RESULTS),
     ...buildKeenableFilters(options).keenable,
   }
+  const signal = createSearchRequestSignal(options.signal)
 
   try {
     const doFetch = config.fetch ?? fetch
@@ -107,18 +109,18 @@ export async function searchWithKeenable(
         method: 'POST',
         headers: { ...headers(apiKey), 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: options.signal,
+        signal,
       }),
-      options.signal,
+      signal,
     )
     if (!response.ok) {
       throw httpError(
-        `Keenable search failed (${apiKey ? 'keyed' : 'keyless'}): ${await errorMessage(response)}`,
+        `Keenable search failed (${apiKey ? 'keyed' : 'keyless'}): ${await abortable(errorMessage(response), signal)}`,
         response.status,
       )
     }
 
-    const data = (await response.json()) as { results?: KeenableSearchResult[] }
+    const data = (await abortable(response.json(), signal)) as { results?: KeenableSearchResult[] }
     return (data.results ?? [])
       .flatMap<WebSearchResult>((r) => {
         const content = (r.snippet || r.description || '').trim()
@@ -135,7 +137,8 @@ export async function searchWithKeenable(
       })
       .slice(0, maxResults)
   } catch (error: unknown) {
-    if (options.signal?.aborted || isAbortError(error)) throw error
+    throwIfAborted(signal)
+    if (isAbortError(error)) throw error
     console.error('Keenable search failed:', error)
     const message = error instanceof Error ? error.message : 'Unknown error'
     throw new Error(`Keenable Error: ${message}`, { cause: error })

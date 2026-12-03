@@ -1,4 +1,5 @@
 import type { ReadSourceFunction } from '~~/lib/core/read-source'
+import { createSearchRequestSignal } from '~~/lib/core/search-request'
 import type { WebSearchConfig, WebSearchOptions } from '~~/lib/core/web-search'
 import type { WebSearchResult } from '~~/shared/types/types'
 import { abortable, throwIfAborted } from '~~/shared/utils/abort'
@@ -109,7 +110,7 @@ export async function searchWithExa(
       contents: { highlights: true },
       ...buildExaFilters(options).exa,
     },
-    options.signal,
+    createSearchRequestSignal(options.signal),
   )
   return (results ?? [])
     .flatMap<WebSearchResult>((result) => {

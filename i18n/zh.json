@@ -199,6 +199,10 @@
       "authentication": {
         "title": "搜索服务拒绝访问",
         "description": "请检查搜索服务的 API 密钥和权限后再重试。"
+      },
+      "network": {
+        "title": "网络连接失败",
+        "description": "无法连接搜索服务。请检查网络或代理设置，也可以切换搜索源或使用服务端模式。"
       }
     },
     "nodeFailedToast": "搜索步骤 “{label}” 失败",
@@ -421,6 +425,14 @@
       "clarificationTag": "已确认细节"
     },
     "activity": {
+      "badges": {
+        "queued": "已排队",
+        "searching": "搜索中",
+        "reading": "精读中",
+        "extracting": "提取中",
+        "error": "失败",
+        "no_evidence": "无核验证据"
+      },
       "planTitle": "研究计划",
       "searching": "正在检索「{query}」…",
       "searched": "检索「{query}」",

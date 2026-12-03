@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { useIntervalFn } from '@vueuse/core'
   import type { AssistantMessagePart, ThreadSettings } from '~~/shared/types/agent-thread'
   import { AGENT_BUDGET_PRESETS } from '~~/shared/types/agent-thread'
   import { toClientErrorMessage } from '~~/shared/utils/redact'
@@ -82,6 +83,38 @@
       groups: message.role === 'assistant' ? groupParts(message.parts) : [],
     })),
   )
+  const clockMs = ref(Date.now())
+  const { pause: pauseClock, resume: resumeClock } = useIntervalFn(
+    () => {
+      clockMs.value = Date.now()
+    },
+    500,
+    { immediate: false, immediateCallback: true },
+  )
+  watch(
+    () =>
+      props.visible &&
+      isRunning.value &&
+      thread.value?.messages.some(
+        (message) =>
+          message.role === 'assistant' &&
+          message.parts.some(
+            (part) =>
+              part.type === 'tool_call' &&
+              part.status === 'running' &&
+              part.startedAtMs !== undefined &&
+              part.durationMs === undefined,
+          ),
+      ),
+    (running) => (running ? resumeClock() : pauseClock()),
+    { immediate: true },
+  )
+
+  function toolDuration(part: Extract<AssistantMessagePart, { type: 'tool_call' }>) {
+    if (part.durationMs !== undefined) return part.durationMs
+    if (part.status === 'running' && part.startedAtMs !== undefined && isRunning.value)
+      return Math.max(0, clockMs.value - part.startedAtMs)
+  }
 
   function trackScroll() {
     const el = scroller.value
@@ -253,6 +286,7 @@
                     :part="part"
                     :highlighted="highlightedCallId === part.callId"
                     :nodes="thread?.graph.nodes"
+                    :duration-ms="toolDuration(part)"
                     :report="
                       thread?.reports.find(
                         ({ sourceToolCallId }) => sourceToolCallId === part.callId,

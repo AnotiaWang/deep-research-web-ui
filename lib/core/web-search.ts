@@ -7,6 +7,7 @@ import {
   searchWithKeenable,
 } from '~~/lib/core/keenable-search'
 import { createRequestLimiter } from '~~/lib/core/rate-limit'
+import { createSearchRequestSignal, SEARCH_REQUEST_TIMEOUT_MS } from '~~/lib/core/search-request'
 import axios from 'axios'
 import type { Document, SearchResultWeb, SearchResultNews } from '@mendable/firecrawl-js'
 import type { TavilyExtractResponse, TavilySearchResponse } from '@tavily/core'
@@ -98,6 +99,17 @@ type TavilyExtractResult = Pick<TavilyExtractResponse['results'][number], 'url'>
 /** Keeps the HTTP status so the server key pool can tell key failures from outages. */
 function httpError(message: string, status: number) {
   return Object.assign(new Error(message), { status })
+}
+
+async function readSearchJson(response: Response, signal: AbortSignal) {
+  try {
+    return await abortable(response.json(), signal)
+  } catch (error) {
+    throwIfAborted(signal)
+    // Error bodies from the edge may not be JSON. Keep their HTTP status.
+    if (!response.ok || error instanceof SyntaxError) return {}
+    throw error
+  }
 }
 
 export function resolveWebSearchApiBase(
@@ -294,12 +306,12 @@ async function searchWithGooglePse(
   }
 
   const apiUrl = `https://www.googleapis.com/customsearch/v1?${searchParams.toString()}`
+  const signal = createSearchRequestSignal(options.signal)
 
   try {
     const doFetch = config.fetch ?? fetch
-    const response = await doFetch(apiUrl, { signal: options.signal })
-    // Error bodies from the edge may not be JSON.
-    const data = (await response.json().catch(() => ({}))) as {
+    const response = await abortable(doFetch(apiUrl, { signal }), signal)
+    const data = (await readSearchJson(response, signal)) as {
       items?: Array<{ title: string; link: string; snippet: string }>
       error?: { message?: string }
     }
@@ -319,7 +331,8 @@ async function searchWithGooglePse(
       title: item.title,
     }))
   } catch (error: unknown) {
-    if (options.signal?.aborted || isAbortError(error)) throw error
+    throwIfAborted(signal)
+    if (isAbortError(error)) throw error
     console.error('Google PSE search failed:', error)
     const message = error instanceof Error ? error.message : 'Unknown error'
     throw new Error(`Google PSE Error: ${message}`, { cause: error })
@@ -336,15 +349,20 @@ async function requestTavily<T>(
   const apiKey =
     config.apiKey || (typeof process !== 'undefined' ? process.env.TAVILY_API_KEY : undefined)
   if (!apiKey) throw new Error('No API key provided')
+  if (endpoint === 'search') signal = createSearchRequestSignal(signal)
   throwIfAborted(signal)
   try {
-    const response = await axios.post<T>(`${TAVILY_API_BASE}/${endpoint}`, body, {
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
+    const response = await abortable(
+      axios.post<T>(`${TAVILY_API_BASE}/${endpoint}`, body, {
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal,
+        ...(endpoint === 'search' && { timeout: SEARCH_REQUEST_TIMEOUT_MS }),
+      }),
       signal,
-    })
+    )
     return response.data
   } catch (error) {
     throwIfAborted(signal)
@@ -416,16 +434,18 @@ async function searchWithYoucom(
     'Accept-Encoding': 'identity',
   }
   if (usingKey) headers['X-API-Key'] = config.apiKey!
+  const signal = createSearchRequestSignal(options.signal)
 
   try {
     const doFetch = config.fetch ?? fetch
-    const response = await abortable(doFetch(apiUrl, { headers }), options.signal)
+    const response = await abortable(doFetch(apiUrl, { headers, signal }), signal)
     if (!response.ok) {
       let message = `HTTP ${response.status}`
       try {
-        const body = (await response.json()) as { error?: { message?: string } }
+        const body = (await abortable(response.json(), signal)) as { error?: { message?: string } }
         if (body.error?.message) message = `${message}: ${body.error.message}`
       } catch {
+        throwIfAborted(signal)
         // Body is not JSON; keep the status-only message.
       }
       throw httpError(
@@ -434,7 +454,7 @@ async function searchWithYoucom(
       )
     }
 
-    const data = (await response.json()) as {
+    const data = (await abortable(response.json(), signal)) as {
       results?: {
         web?: YoucomSearchResult[]
         news?: YoucomSearchResult[]
@@ -457,7 +477,8 @@ async function searchWithYoucom(
       ]
     })
   } catch (error: unknown) {
-    if (options.signal?.aborted || isAbortError(error)) throw error
+    throwIfAborted(signal)
+    if (isAbortError(error)) throw error
     console.error('You.com search failed:', error)
     const message = error instanceof Error ? error.message : 'Unknown error'
     throw new Error(`You.com Error: ${message}`, { cause: error })
@@ -488,20 +509,23 @@ async function searchWithSerply(
     searchParams.set(key, value)
   }
   const apiUrl = `${SERPLY_SEARCH_URL}?${searchParams.toString()}`
+  const signal = createSearchRequestSignal(options.signal)
 
   try {
     const doFetch = config.fetch ?? fetch
-    const response = await doFetch(apiUrl, {
-      headers: {
-        'X-Api-Key': apiKey,
-        Accept: 'application/json',
-        // Browsers drop this header; the server route sends it as-is.
-        'User-Agent': 'deepfolio',
-      },
-      signal: options.signal,
-    })
-    // Error bodies from the edge may not be JSON.
-    const data = (await response.json().catch(() => ({}))) as {
+    const response = await abortable(
+      doFetch(apiUrl, {
+        headers: {
+          'X-Api-Key': apiKey,
+          Accept: 'application/json',
+          // Browsers drop this header; the server route sends it as-is.
+          'User-Agent': 'deepfolio',
+        },
+        signal,
+      }),
+      signal,
+    )
+    const data = (await readSearchJson(response, signal)) as {
       results?: SerplySearchResult[]
       detail?: string
     }
@@ -525,7 +549,8 @@ async function searchWithSerply(
       })
       .slice(0, maxResults)
   } catch (error: unknown) {
-    if (options.signal?.aborted || isAbortError(error)) throw error
+    throwIfAborted(signal)
+    if (isAbortError(error)) throw error
     console.error('Serply search failed:', error)
     const message = error instanceof Error ? error.message : 'Unknown error'
     throw new Error(`Serply Error: ${message}`, { cause: error })

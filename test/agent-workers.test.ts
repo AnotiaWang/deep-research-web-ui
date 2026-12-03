@@ -17,6 +17,7 @@ import {
 } from '~~/lib/agent/workers'
 import type { WebSearchFunction } from '~~/lib/core/web-search'
 import type { AgentToolProgressEvent } from '~~/shared/types/agent-thread'
+import { getSearchFailureReason } from '~~/shared/utils/search-failure'
 import { findReportBlocksForPatch } from '~~/shared/utils/report-revision'
 import { splitMarkdownBlocks } from '~/utils/markdown'
 
@@ -78,6 +79,57 @@ async function collect(events: AsyncIterable<AgentToolProgressEvent>) {
   for await (const event of events) collected.push(event)
   return collected
 }
+
+it('reports concrete search failures without surfacing upstream error details', async () => {
+  for (const failure of [
+    {
+      name: 'timeout',
+      error: new DOMException('upstream detail', 'TimeoutError'),
+      message: /in time/,
+    },
+    {
+      name: 'network',
+      error: Object.assign(new Error('upstream detail'), { code: 'ERR_NETWORK' }),
+      message: /network or proxy/,
+    },
+  ]) {
+    const events = await collect(
+      runSearchWorker(input, {
+        ...deps,
+        webSearchFunction: async () => {
+          throw failure.error
+        },
+      }),
+    )
+    const failed = events.find(({ type }) => type === 'worker_error')
+    const completed = events.find(({ type }) => type === 'worker_complete')
+    assert.equal(failed?.searchFailureReason, failure.name)
+    assert.match(failed!.message, failure.message)
+    assert.doesNotMatch(failed!.message, /upstream detail/)
+    assert.equal(completed?.outcome.error, failed?.message)
+    assert.equal(completed?.outcome.searchFailureReason, failure.name)
+  }
+})
+
+it('recognizes fetch network signatures and prioritizes specific causes', () => {
+  for (const code of ['ERR_NETWORK', 'ENOTFOUND', 'ECONNREFUSED'])
+    assert.equal(getSearchFailureReason(new Error('wrapper', { cause: { code } })), 'network')
+  for (const message of [
+    'Failed to fetch',
+    'NetworkError when attempting to fetch resource.',
+    'Load failed',
+  ])
+    assert.equal(getSearchFailureReason(new TypeError(message)), 'network')
+  assert.equal(
+    getSearchFailureReason(
+      new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }),
+    ),
+    'timeout',
+  )
+  assert.equal(getSearchFailureReason({ status: 429 }), 'rate_limit')
+  assert.equal(getSearchFailureReason({ status: 401 }), 'authentication')
+  assert.equal(getSearchFailureReason(new TypeError('Invalid URL')), undefined)
+})
 
 it('filters excluded domains, repairs invalid quotes once, and freezes filters across a query rewrite', async () => {
   const prompts = mockModel(

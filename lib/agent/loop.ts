@@ -105,6 +105,7 @@ function setToolResult(
   details: Partial<Omit<ToolOutputSummary, 'status' | 'message' | 'toolResultPayload'>> = {},
   payload: Record<string, unknown> = {},
 ) {
+  if (part.startedAtMs !== undefined) part.durationMs ??= Math.max(0, Date.now() - part.startedAtMs)
   part.status = status === 'error' || status === 'interrupted' ? status : 'completed'
   part.outputSummary = {
     status,
@@ -465,6 +466,7 @@ export function createAgentLoop(
         break
       }
       case 'worker_error':
+        node.status = 'error'
         node.error = event.message
         node.searchFailureReason = event.searchFailureReason
         break
@@ -502,6 +504,9 @@ export function createAgentLoop(
     const outcomes = new Map<EvidenceTask, WorkerNodeOutcome>()
     const announcedReads = new Map<EvidenceTask, string[]>()
     const startedJobs = new Set<EvidenceTask>()
+    const lastEvidenceFinish = new Map<ToolPart, number>()
+    const remainingByPart = new Map<ToolPart, number>()
+    for (const { part } of jobs) remainingByPart.set(part, (remainingByPart.get(part) ?? 0) + 1)
     const aborted = new Set<EvidenceTask>()
     const activeNodeIds = new Set<string>()
     function makeRequest(job: EvidenceTask): AgentToolRequest {
@@ -533,6 +538,7 @@ export function createAgentLoop(
           const { part, task, node } = job
           try {
             throwIfAborted(signal)
+            part.startedAtMs ??= Date.now()
             part.status = 'running'
             activeNodeIds.add(node.id)
             part.progress = {
@@ -556,11 +562,19 @@ export function createAgentLoop(
             if (signal.aborted || isAbortError(error)) aborted.add(job)
             else node.error = getStreamErrorMessage({ error })
           } finally {
+            if (startedJobs.has(job)) lastEvidenceFinish.set(part, Date.now())
             activeNodeIds.delete(node.id)
             if (part.progress)
               part.progress.activeNodeIds = part.linkedNodeIds?.filter((id) =>
                 activeNodeIds.has(id),
               )
+            const remaining = remainingByPart.get(part)! - 1
+            remainingByPart.set(part, remaining)
+            const finishedAtMs = lastEvidenceFinish.get(part)
+            if (!remaining && part.startedAtMs !== undefined && finishedAtMs !== undefined) {
+              part.durationMs = Math.max(0, finishedAtMs - part.startedAtMs)
+              if (!signal.aborted) publish()
+            }
           }
         }),
       ),
@@ -706,6 +720,7 @@ export function createAgentLoop(
           }
         : { toolName: 'write_report', input: { ...base, ...parsed.data }, signal }
     part.status = 'running'
+    part.startedAtMs = Date.now()
     part.progress = { stage: patch ? 'patching_report' : 'writing_report' }
     publish()
     let outcome: ReportOutcome | undefined
@@ -774,6 +789,7 @@ export function createAgentLoop(
     try {
       throwIfAborted(signal)
       for (const part of parts.filter(({ toolName }) => toolName === 'update_plan')) {
+        part.startedAtMs = Date.now()
         try {
           if (!available.canUpdatePlan) throw new Error('update_plan is unavailable.')
           const { scopeUpdate, ...plan } = updatePlanInputSchema.parse(part.input)
@@ -812,6 +828,7 @@ export function createAgentLoop(
       }
       throwIfAborted(signal)
       for (const part of parts.filter(({ toolName }) => toolName === 'ask_user')) {
+        part.startedAtMs = Date.now()
         const parsed = askUserInputSchema.safeParse(part.input)
         if (clarification || !available.canAskUser || !parsed.success) {
           setToolResult(part, 'error', 'Unable to present this clarification.')

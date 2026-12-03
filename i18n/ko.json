@@ -200,6 +200,10 @@
       "authentication": {
         "title": "검색 서비스 접근 거부",
         "description": "검색 서비스의 API 키와 권한을 확인한 후 다시 시도해 주세요."
+      },
+      "network": {
+        "title": "연결 실패",
+        "description": "검색 서비스에 연결할 수 없습니다. 네트워크나 프록시 설정을 확인하거나, 다른 검색 서비스 또는 서버 모드를 사용해 주세요."
       }
     },
     "followUpQuestions": "후속 질문",
@@ -421,6 +425,14 @@
       "clarificationTag": "세부 사항 확인됨"
     },
     "activity": {
+      "badges": {
+        "queued": "대기 중",
+        "searching": "검색 중",
+        "reading": "읽는 중",
+        "extracting": "추출 중",
+        "error": "실패",
+        "no_evidence": "검증된 근거 없음"
+      },
       "planTitle": "연구 계획",
       "searching": "\"{query}\" 검색 중…",
       "searched": "\"{query}\" 검색",

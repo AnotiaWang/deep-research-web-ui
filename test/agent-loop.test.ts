@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { createAgentLoop, type AgentLoopOptions } from '~~/lib/agent/loop'
 import {
   buildCoreMessagesFromThread,
@@ -124,6 +125,7 @@ function setup(
 ) {
   const requests: AgentTurnRequest[] = []
   const checkpoints: ResearchThread[] = []
+  const states: ResearchThread[] = []
   const transport: AgentTransport = {
     async *runTurn(req) {
       requests.push(req)
@@ -144,15 +146,88 @@ function setup(
       ...options,
     },
     {
-      onStateChange() {},
+      onStateChange(snapshot) {
+        states.push(snapshot)
+      },
       onCheckpoint(snapshot) {
         checkpoints.push(snapshot)
         onCheckpoint?.(snapshot)
       },
     },
   )
-  return { controller, requests, checkpoints }
+  return { controller, requests, checkpoints, states }
 }
+
+it('publishes a timed-out node and freezes its tool duration before parallel work finishes', async (t) => {
+  let clock = 1000
+  t.mock.method(Date, 'now', () => clock)
+  const short = Promise.withResolvers<void>()
+  const long = Promise.withResolvers<void>()
+  const { controller, states } = setup(
+    makeThread(),
+    [
+      [complete([search('short', 'short query'), search('long', 'long query')])],
+      [complete([], 'Research complete.')],
+    ],
+    async function* (request) {
+      assert.equal(request.toolName, 'research_search')
+      const done = workerOutcome(request)
+      assert.equal(done.type, 'worker_complete')
+      if (request.input.plan.query === 'long query') {
+        await long.promise
+        yield done
+      } else {
+        await short.promise
+        const error = 'The search provider did not respond in time.'
+        yield {
+          type: 'worker_error',
+          nodeId: done.nodeId,
+          message: error,
+          searchFailureReason: 'timeout',
+        }
+        yield {
+          ...done,
+          outcome: {
+            ...done.outcome,
+            status: 'error',
+            error,
+            searchFailureReason: 'timeout',
+            learnings: [],
+          },
+        }
+      }
+    },
+  )
+  const run = controller.sendMessage('Start')
+  await setImmediate()
+  clock += 25_000
+  short.resolve()
+  await setImmediate()
+  const mid = states.at(-1)!
+  assert.equal(mid.graph.nodes.find(({ toolCallId }) => toolCallId === 'short')?.status, 'error')
+  const message = mid.messages.find(({ role }) => role === 'assistant')
+  assert.equal(message?.role, 'assistant')
+  const shortPart = message.parts.find(
+    (part) => part.type === 'tool_call' && part.callId === 'short',
+  )
+  assert.equal(shortPart?.type, 'tool_call')
+  assert.equal(shortPart.startedAtMs, 1000)
+  assert.equal(shortPart.durationMs, 25_000)
+  clock += 5_000
+  long.resolve()
+  await run
+  const finalMessage = controller.getThread().messages.find(({ role }) => role === 'assistant')
+  assert.equal(finalMessage?.role, 'assistant')
+  assert.deepEqual(
+    finalMessage.parts.flatMap((part) =>
+      part.type === 'tool_call' ? [[part.status, part.durationMs]] : [],
+    ),
+    [
+      ['error', 25_000],
+      ['completed', 30_000],
+    ],
+  )
+})
 
 function getPlanParts(thread: ResearchThread) {
   return thread.messages.flatMap((message) =>
