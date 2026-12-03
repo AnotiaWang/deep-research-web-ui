@@ -230,9 +230,12 @@ export async function deepResearch({
             numFollowUpQuestions,
             sourceUrls: task.action === 'read' ? task.urls : readUrls,
             recordSources: (results) => discoveredSources.push(...results),
-            isUrlExtracted: blackboard.isUrlExtracted,
+            isSourceCovered: blackboard.isSourceCovered,
           })
-          blackboard.markUrlsExtracted(outcome.learnings.map(({ url }) => url))
+          blackboard.recordExtractedExcerpts(
+            outcome.learnings,
+            outcome.plan?.researchGoal ?? task.researchGoal ?? rootQuery,
+          )
           return { outcome, discoveredSources }
         }),
       ),
@@ -568,13 +571,13 @@ async function executeResearchNode(
     numFollowUpQuestions,
     sourceUrls = [],
     recordSources,
-    isUrlExtracted,
+    isSourceCovered,
   }: {
     searchConstraints?: SearchConstraints
     numFollowUpQuestions: number
     sourceUrls?: string[]
     recordSources: (sources: WebSearchResult[]) => void
-    isUrlExtracted: (url: string) => boolean
+    isSourceCovered: (source: WebSearchResult, researchGoal: string) => boolean
   },
 ): Promise<ResearchNodeOutcome> {
   const { nodeId } = task
@@ -654,7 +657,8 @@ async function executeResearchNode(
       reader.remember(results)
       const fetchedCount = results.length
       if (!targetedRead && !sourceUrls.length) {
-        results = results.filter(({ url }) => !isUrlExtracted(url))
+        const { researchGoal } = plan
+        results = results.filter((source) => !isSourceCovered(source, researchGoal))
       }
       progress({
         type: 'search_complete',

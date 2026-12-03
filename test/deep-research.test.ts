@@ -131,8 +131,12 @@ async function run(options: Partial<Parameters<typeof deepResearch>[0]> = {}) {
   return { steps, learnings }
 }
 
-it('filters normalized URLs with verified findings from later searches and skips all-covered results', async () => {
+it('skips covered excerpts and verifies new text from the same normalized URL', async () => {
   const scheduleAlias = { ...schedule, url: 'https://CITY.example:443/schedule#opening' }
+  const updatedSchedule = {
+    ...scheduleAlias,
+    content: 'The updated schedule advances the rail opening by one week.',
+  }
   const repeatedQuery = 'Rail opening records'
   const searches: string[] = []
   const calls = mockModel((options) => {
@@ -145,9 +149,14 @@ it('filters normalized URLs with verified findings from later searches and skips
     }
     if (prompt.includes(`<query>${scheduleQuery}</query>`)) return extraction(schedule)
     if (prompt.includes(`<query>${followUpQuery}</query>`)) {
-      assert.doesNotMatch(prompt, /city\.example.*\/schedule/i)
+      assert.ok(!prompt.includes(schedule.content))
+      assert.ok(prompt.includes(updatedSchedule.content))
       assert.match(prompt, /city\.example\/timetable/)
-      return extraction(timetable)
+      return {
+        learnings: [...extraction(updatedSchedule).learnings, ...extraction(timetable).learnings],
+        relevantUrls: [updatedSchedule.url, timetable.url],
+        followUpQuestions: [],
+      }
     }
     assert.doesNotMatch(prompt, /<query>/)
     return planning(scheduleQuery)
@@ -157,22 +166,22 @@ it('filters normalized URLs with verified findings from later searches and skips
     webSearchFunction: async (query) => {
       searches.push(query)
       if (query === scheduleQuery) return [schedule, timetable]
-      if (query === followUpQuery) return [scheduleAlias, timetable]
+      if (query === followUpQuery) return [scheduleAlias, updatedSchedule, timetable]
       assert.equal(query, repeatedQuery)
-      return [scheduleAlias, timetable]
+      return [scheduleAlias, updatedSchedule, timetable]
     },
   })
 
   assert.deepEqual(searches, [scheduleQuery, followUpQuery, repeatedQuery])
   assert.equal(calls.length, 5)
   assert.deepEqual(
-    learnings.map(({ url }) => url),
-    [schedule.url, timetable.url],
+    learnings.map(({ evidence }) => evidence?.excerpt),
+    [schedule.content, updatedSchedule.content, timetable.content],
   )
   const searchCompletions = steps.filter(({ type }) => type === 'search_complete')
   assert.deepEqual(
     searchCompletions[1]?.results.map(({ url }) => url),
-    [timetable.url],
+    [updatedSchedule.url, timetable.url],
   )
   const skipped = steps.find(({ type }) => type === 'no_evidence')
   assert.equal(skipped?.assessment.reason, 'already_extracted')

@@ -87,7 +87,7 @@ export function createResearchBlackboard({
   const validNodeIds = new Set([anchorNodeId])
   const childCounters = new Map<string, number>()
   const seenSearches = new Set<string>()
-  const extractedUrlKeys = new Set<string>()
+  const extractedExcerpts = new Set<string>()
   const pendingNodeIds = new Set<string>()
   const discoveredSources = new Map<string, BlackboardSourceCandidate>()
   let learnings: BlackboardLearning[] = deduplicateLearnings(initialLearnings).map((learning) => ({
@@ -125,16 +125,24 @@ export function createResearchBlackboard({
     seenSearches.add(searchPlanKey(plan))
   }
 
-  function markUrlsExtracted(urls: string[]): void {
-    for (const url of urls) {
-      const key = normalizeReadableUrl(url)
-      if (key) extractedUrlKeys.add(key)
+  function recordExtractedExcerpts(findings: ResearchLearning[], researchGoal: string): void {
+    for (const { url, evidence } of findings) {
+      const normalizedUrl = normalizeReadableUrl(url)
+      if (normalizedUrl && evidence) {
+        extractedExcerpts.add(JSON.stringify([normalizedUrl, researchGoal, evidence.excerpt]))
+      }
     }
   }
 
-  function isUrlExtracted(url: string): boolean {
-    const key = normalizeReadableUrl(url)
-    return key !== undefined && extractedUrlKeys.has(key)
+  function isSourceCovered(
+    { url, content }: Pick<WebSearchResult, 'url' | 'content'>,
+    researchGoal: string,
+  ): boolean {
+    const normalizedUrl = normalizeReadableUrl(url)
+    if (!normalizedUrl) return false
+    // Skip only when the entire retrieved text is already verified for this goal.
+    const excerpt = content.trim().replace(/\s+/g, ' ')
+    return extractedExcerpts.has(JSON.stringify([normalizedUrl, researchGoal, excerpt]))
   }
 
   function remainingSearches(): number {
@@ -349,8 +357,8 @@ export function createResearchBlackboard({
     allocateChildNodeId,
     registerExistingNode,
     recordAttemptedSearch,
-    markUrlsExtracted,
-    isUrlExtracted,
+    recordExtractedExcerpts,
+    isSourceCovered,
     recordDiscoveredSources,
     markSourceRead,
     isDiscoveredUrl,
