@@ -81,9 +81,19 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
     return extractReasoningPreview(renderedText.value)
   })
 
-  watch([previewText, renderedText, isOpen], () => {
-    if (!props.loading) return
-    if (!isOpen.value || stickToBottom.value) {
+  watch(
+    [previewText, renderedText, isOpen],
+    () => {
+      if (!props.loading) return
+      if (!isOpen.value || stickToBottom.value) {
+        scheduleScrollToBottom()
+      }
+    },
+    { immediate: true, flush: 'post' },
+  )
+
+  onMounted(() => {
+    if (props.loading && (!isOpen.value || stickToBottom.value)) {
       scheduleScrollToBottom()
     }
   })
