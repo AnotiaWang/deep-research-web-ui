@@ -1,7 +1,7 @@
 {
   "name": "deepfolio",
-  "buildCommand": "npx --yes --package=node@24.22.3 --package=pnpm@9.15.9 -- pnpm generate:optimize",
-  "installCommand": "npx --yes --package=node@24.22.3 --package=pnpm@9.15.9 -- pnpm install --frozen-lockfile",
+  "buildCommand": "npx --yes --package=node@24.22.3 --package=pnpm@10.34.1 -- pnpm generate:optimize",
+  "installCommand": "npx --yes --package=node@24.22.3 --package=pnpm@10.34.1 -- pnpm install --frozen-lockfile",
   "outputDirectory": ".output/public",
   "nodeVersion": "24.18.0",
   "headers": [

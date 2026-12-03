@@ -1,7 +1,7 @@
 FROM node:22.23.4-alpine AS builder
 WORKDIR /app
 
-RUN npm i -g --force pnpm@9
+RUN npm i -g --force pnpm@10.34.1
 
 # 先只复制依赖清单：依赖未变化时可以复用安装层缓存。
 # 此时还没有源码，跳过 postinstall（nuxt prepare），nuxt build 会自行完成。

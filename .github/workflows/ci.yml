@@ -26,9 +26,6 @@ jobs:
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
-        with:
-          # 与 Dockerfile 保持一致
-          version: 9
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
