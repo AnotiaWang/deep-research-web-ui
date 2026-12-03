@@ -81,7 +81,7 @@ describe('research progress evidence persistence', () => {
         relevantUrls: [source.url],
         followUpQuestions: ['Find pricing'],
       },
-      {}, // Invalid follow-up plan: the error is emitted on the already completed parent.
+      { decision: 'continue', gaps: ['Pricing'] }, // Missing nextTasks on a completed parent.
     ]
     globals.getLanguageModel = () =>
       new MockLanguageModelV1({
@@ -142,6 +142,24 @@ describe('research progress evidence persistence', () => {
     handle({ type: 'error', nodeId: '0-0', message: 'Extraction failed' })
     const restored = restoreResearchHistoryGraph(createResearchHistoryGraph(nodes.value))
     assert.deepEqual(collectResearchResult(Object.values(restored.searchResults)).learnings, [])
+  })
+
+  it('attaches reflection reasoning to a completed node while keeping its history status', () => {
+    const { nodes, handle } = progressHarness()
+    handle({
+      type: 'generating_query',
+      nodeId: '0-0',
+      parentNodeId: '0',
+      result: { query: 'Acme' },
+    })
+    const learnings = [{ url: 'https://example.com', learning: 'Verified finding' }]
+    handle({ type: 'node_complete', nodeId: '0-0', result: { learnings, followUpQuestions: [] } })
+    handle({ type: 'generating_query_reasoning', nodeId: '0-0', delta: 'Enough evidence.' })
+    const restored = restoreResearchHistoryGraph(createResearchHistoryGraph(nodes.value))
+    const node = restored.nodes.find((node) => node.id === '0-0')
+    assert.equal(node?.status, 'node_complete')
+    assert.equal(node?.generateQueriesReasoning, 'Enough evidence.')
+    assert.deepEqual(restored.searchResults['0-0']?.learnings, learnings)
   })
 })
 

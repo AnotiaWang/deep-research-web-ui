@@ -1,0 +1,353 @@
+import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, describe, it } from 'node:test'
+import type { LanguageModelV1StreamPart } from 'ai'
+import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
+import { deepResearch, type ResearchStep } from '../lib/core/deep-research.ts'
+import type { WebSearchFunction } from '../lib/core/web-search.ts'
+
+const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV1 }
+const originalModel = globals.getLanguageModel
+afterEach(() => {
+  globals.getLanguageModel = originalModel
+})
+
+const goal = 'Verify the rail project schedule'
+const schedule = 'Opening schedule'
+const costs = 'Funding allocation'
+const combined = 'Combined project update'
+const details = 'Construction timeline'
+const task = (query: string) => ({ query, researchGoal: goal })
+const nextTask = (query: string, parentNodeId: string) => ({ ...task(query), parentNodeId })
+const planning = (...queries: string[]) => ({ queries: queries.map(task) })
+const continuation = (...nextTasks: ReturnType<typeof nextTask>[]) => ({
+  decision: 'continue',
+  gaps: ['Check project records'],
+  nextTasks,
+})
+const evidenceFor = (query: string) => ({
+  url: `https://example.com/${encodeURIComponent(query)}`,
+  content: `Project records confirm the figures for ${query}.`,
+})
+const findingFor = (query: string) => `Verified finding for ${query}`
+function extraction(query: string) {
+  const { url, content } = evidenceFor(query)
+  return {
+    learnings: [{ url, learning: findingFor(query), quote: content }],
+    relevantUrls: [url],
+    followUpQuestions: [`What is still missing from ${query}?`],
+  }
+}
+
+function streamOutput(value: unknown, finishReason: 'stop' | 'length' = 'stop') {
+  const parts: LanguageModelV1StreamPart[] = [
+    { type: 'text-delta', textDelta: JSON.stringify(value) },
+    { type: 'finish', finishReason, usage: { promptTokens: 1, completionTokens: 1 } },
+  ]
+  return parts
+}
+
+function mockModel(responses: Array<(prompt: string) => LanguageModelV1StreamPart[]>) {
+  const calls: string[][] = []
+  globals.getLanguageModel = () =>
+    new MockLanguageModelV1({
+      doStream: async ({ prompt }) => {
+        const messages = prompt.map(({ content }) =>
+          typeof content === 'string'
+            ? content
+            : content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''),
+        )
+        calls.push(messages)
+        const response = responses.shift()
+        assert.ok(response, 'Unexpected model call')
+        return {
+          rawCall: { rawPrompt: '', rawSettings: {} },
+          stream: convertArrayToReadableStream(response(messages.at(-1)!)),
+        }
+      },
+    })
+  return calls
+}
+
+const respond = (value: unknown) => () => streamOutput(value)
+const extractCurrentSearch = (prompt: string) => {
+  const query = prompt.match(/<query>(.*?)<\/query>/)?.[1]
+  assert.ok(query)
+  return streamOutput(extraction(query))
+}
+
+async function run(options: Partial<Parameters<typeof deepResearch>[0]> = {}) {
+  const steps: ResearchStep[] = []
+  const searches: string[] = []
+  const result = await deepResearch({
+    query: goal,
+    breadth: 2,
+    maxDepth: 4,
+    currentDepth: 1,
+    languageCode: 'en',
+    aiConfig: { provider: 'openai-compatible', model: 'mock' },
+    webSearchFunction: async (query) => {
+      searches.push(query)
+      return [evidenceFor(query)]
+    },
+    onProgress: (step) => steps.push(step),
+    ...options,
+  })
+  return { steps, result, searches }
+}
+
+function emittedNodes(steps: ResearchStep[]) {
+  return steps
+    .filter((step) => step.type === 'generating_query')
+    .map(({ result, nodeId, parentNodeId }) => [result.query, nodeId, parentNodeId])
+}
+
+describe('research agent loop', () => {
+  it('shares evidence across parallel branches and filters seen and same-round queries', async () => {
+    const calls = mockModel([
+      respond(planning(schedule, costs)),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(
+        continuation(
+          nextTask(' OPENING   schedule ', '0-1'),
+          nextTask(combined, '0-1'),
+          nextTask('combined PROJECT update', '0-0'),
+          nextTask(details, '0-0'),
+        ),
+      ),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(continuation(nextTask('COMBINED project update', '0'), nextTask(costs, '0-1'))),
+    ])
+    const searches: string[] = []
+    let inFlight = 0
+    let peakConcurrency = 0
+    const { steps, result } = await run({
+      webSearchFunction: async (query) => {
+        searches.push(query)
+        peakConcurrency = Math.max(peakConcurrency, ++inFlight)
+        await setImmediate()
+        inFlight--
+        return [evidenceFor(query)]
+      },
+    })
+    assert.equal(peakConcurrency, 2)
+    assert.deepEqual(searches, [schedule, costs, combined, details])
+    assert.deepEqual(emittedNodes(steps), [
+      [schedule, '0-0', '0'],
+      [costs, '0-1', '0'],
+      [combined, '0-1-0', '0-1'],
+      [details, '0-0-0', '0-0'],
+    ])
+    assert.deepEqual(
+      steps
+        .filter((step) => step.type === 'generated_query')
+        .map(({ query, nodeId }) => [query, nodeId]),
+      emittedNodes(steps).map(([query, nodeId]) => [query, nodeId]),
+    )
+    assert.equal(calls.length, 7)
+    const firstReflection = calls[3]!.at(-1)!
+    assert.ok(firstReflection.includes(findingFor(schedule)))
+    assert.ok(firstReflection.includes(findingFor(costs)))
+    assert.match(firstReflection, /"round":1,"remainingRounds":3/)
+    assert.match(firstReflection, /"validParentNodeIds":\["0","0-0","0-1"\]/)
+    assert.deepEqual(calls[6]!.slice(0, calls[3]!.length), calls[3])
+    const secondReflection = calls[6]!.at(-1)!
+    assert.ok(secondReflection.includes(findingFor(combined)))
+    assert.ok(secondReflection.includes(findingFor(details)))
+    assert.match(secondReflection, /"totalLearningsCount":4/)
+    assert.deepEqual(
+      result.learnings.map(({ learning }) => learning),
+      searches.map(findingFor),
+    )
+    assert.deepEqual(
+      steps.filter(({ type }) => type === 'complete'),
+      [{ type: 'complete', learnings: result.learnings }],
+    )
+    assert.equal(steps.at(-1)?.type, 'complete')
+  })
+
+  it('stops on finish even if the response includes more tasks', async () => {
+    const calls = mockModel([
+      respond(planning(schedule)),
+      extractCurrentSearch,
+      () => [
+        { type: 'reasoning', textDelta: 'The schedule is verified.' },
+        ...streamOutput({ ...continuation(nextTask(details, '0-0')), decision: 'finish' }),
+      ],
+    ])
+    const { steps, searches, result } = await run()
+    assert.equal(calls.length, 3)
+    assert.deepEqual(searches, [schedule])
+    assert.equal(result.learnings.length, 1)
+    assert.deepEqual(
+      steps.filter((step) => step.type === 'generating_query_reasoning'),
+      [{ type: 'generating_query_reasoning', delta: 'The schedule is verified.', nodeId: '0-0' }],
+    )
+  })
+
+  it('caps the next batch at the search budget and stops with rounds remaining', async () => {
+    const calls = mockModel([
+      respond(planning(schedule, costs)),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(continuation(nextTask(combined, 'unknown-node'), nextTask(details, '0-0'))),
+      extractCurrentSearch,
+    ])
+    const { steps, searches, result } = await run({ maxSearches: 3 })
+    assert.equal(calls.length, 5)
+    assert.match(calls[3]!.at(-1)!, /"remainingRounds":3,"remainingSearches":1,"maxNextTasks":1/)
+    assert.deepEqual(searches, [schedule, costs, combined])
+    assert.deepEqual(emittedNodes(steps).at(-1), [combined, '0-2', '0'])
+    assert.equal(result.learnings.length, 3)
+  })
+
+  it('executes the saved node and anchors further rounds within its retry subtree', async () => {
+    const anchor = '0-1-0'
+    const calls = mockModel([
+      extractCurrentSearch,
+      respond(continuation(nextTask(schedule, anchor), nextTask(combined, '0-1'))),
+      extractCurrentSearch,
+      respond(continuation(nextTask(details, `${anchor}-0`))),
+      extractCurrentSearch,
+    ])
+    const { steps, searches, result } = await run({
+      retryNode: { id: anchor, label: schedule, searchPlan: { includeDomains: ['example.com'] } },
+      currentDepth: 2,
+      learnings: [{ url: 'https://example.com/retry', learning: 'Previous verified finding' }],
+    })
+    assert.deepEqual(searches, [schedule, combined, details])
+    assert.deepEqual(emittedNodes(steps), [
+      [combined, `${anchor}-0`, anchor],
+      [details, `${anchor}-0-0`, `${anchor}-0`],
+    ])
+    assert.equal(steps[0]?.type, 'searching')
+    assert.equal(steps[0]?.nodeId, anchor)
+    assert.ok(steps.every((step) => step.type !== 'complete' && step.type !== 'error'))
+    assert.equal(calls.length, 5)
+    assert.match(calls[1]![2]!, /"anchorNodeId":"0-1-0","plannedTasks":/)
+    assert.match(calls[1]!.at(-1)!, /"validParentNodeIds":\["0-1-0"\]/)
+    assert.match(calls[4]!.at(-1)!, /"includeDomains":\["example.com"\]/)
+    assert.equal(result.learnings[0]?.learning, 'Previous verified finding')
+    assert.equal(result.learnings.length, 4)
+  })
+
+  it('can recover evidence from a new child when the retried node has no evidence', async () => {
+    const anchor = '0-1'
+    const calls = mockModel([
+      respond({ learnings: [], relevantUrls: [], followUpQuestions: [] }),
+      respond(continuation(nextTask(combined, anchor))),
+      extractCurrentSearch,
+    ])
+    const { steps, searches, result } = await run({
+      maxDepth: 2,
+      retryNode: { id: anchor, label: schedule },
+    })
+    assert.deepEqual(searches, [schedule, combined])
+    assert.match(calls[1]!.at(-1)!, /"status":"no_evidence"/)
+    assert.ok(steps.some((step) => step.type === 'no_evidence' && step.nodeId === anchor))
+    assert.deepEqual(emittedNodes(steps), [[combined, `${anchor}-0`, anchor]])
+    assert.equal(result.learnings[0]?.learning, findingFor(combined))
+  })
+
+  it('keeps verified evidence and emits an error when a plausible reflected plan is truncated', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const calls = mockModel([
+      respond(planning(schedule)),
+      extractCurrentSearch,
+      () => streamOutput(continuation(nextTask(details, '0-0')), 'length'),
+    ])
+    const { steps, searches, result } = await run()
+    assert.equal(calls.length, 3)
+    assert.deepEqual(searches, [schedule])
+    assert.equal(emittedNodes(steps).length, 1)
+    const [error, complete] = steps.slice(-2)
+    assert.ok(error?.type === 'error')
+    assert.equal(error.nodeId, '0-0')
+    assert.match(error.message, /truncated/)
+    assert.deepEqual(complete, { type: 'complete', learnings: result.learnings })
+    assert.equal(result.learnings[0]?.learning, findingFor(schedule))
+  })
+
+  it('keeps verified evidence when the reflection provider fails after returning a plan', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const upstreamError = Object.assign(new Error('Incorrect API key provided: sk-test-key'), {
+      url: 'https://gateway.example/chat/completions',
+      statusCode: 401,
+    })
+    const calls = mockModel([
+      respond(planning(schedule)),
+      extractCurrentSearch,
+      () => [
+        { type: 'text-delta', textDelta: JSON.stringify(continuation(nextTask(details, '0-0'))) },
+        { type: 'error', error: upstreamError },
+      ],
+    ])
+    const { steps, searches, result } = await run()
+    assert.equal(calls.length, 3)
+    assert.deepEqual(searches, [schedule])
+    assert.deepEqual(steps.slice(-2), [
+      { type: 'error', nodeId: '0-0', message: 'The AI provider rejected the request (HTTP 401).' },
+      { type: 'complete', learnings: result.learnings },
+    ])
+    assert.equal(result.learnings[0]?.learning, findingFor(schedule))
+  })
+
+  it('skips reflection in Quick mode even with remaining follow-up questions', async () => {
+    const calls = mockModel([respond(planning(schedule)), extractCurrentSearch])
+    const { steps, searches, result } = await run({ maxDepth: 1 })
+    assert.equal(calls.length, 2)
+    assert.deepEqual(searches, [schedule])
+    assert.ok(
+      steps.some((step) => step.type === 'node_complete' && step.result?.followUpQuestions.length),
+    )
+    assert.deepEqual(steps.at(-1), { type: 'complete', learnings: result.learnings })
+  })
+
+  for (const mode of ['read', 'read failed', 'no reader'] as const) {
+    it(`runs source refinement as a single round with ${mode}`, async () => {
+      const source = evidenceFor(goal)
+      const calls = mockModel(
+        mode === 'read'
+          ? [extractCurrentSearch]
+          : [respond(planning(schedule)), extractCurrentSearch],
+      )
+      const operations: string[] = []
+      const search: WebSearchFunction = async (query) => {
+        operations.push(`search ${query}`)
+        return [evidenceFor(query)]
+      }
+      if (mode !== 'no reader') {
+        search.readSource = async () => {
+          operations.push('read')
+          return mode === 'read' ? source : undefined
+        }
+      }
+      const { steps, result } = await run({
+        sourceUrls: [source.url],
+        webSearchFunction: search,
+      })
+      assert.equal(calls.length, mode === 'read' ? 1 : 2)
+      assert.deepEqual(
+        operations,
+        {
+          read: ['read'],
+          'read failed': ['read', `search ${schedule}`],
+          'no reader': [`search ${schedule}`],
+        }[mode],
+      )
+      assert.ok(
+        steps.some(
+          (step) => step.type === 'node_complete' && step.result?.followUpQuestions.length,
+        ),
+      )
+      assert.equal(result.learnings.length, 1)
+      assert.equal(
+        result.learnings[0]?.evidence?.sourceType,
+        mode === 'read' ? 'page' : 'search-result',
+      )
+      assert.equal(steps.at(-1)?.type, 'complete')
+    })
+  }
+})

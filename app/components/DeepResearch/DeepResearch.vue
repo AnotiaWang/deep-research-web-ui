@@ -14,7 +14,7 @@
   import type { Ref } from 'vue'
   import { useServerMode } from '~/composables/useServerMode'
   import { collectResearchResult } from '~/utils/research-result'
-  import { resolveResearchRetryQuery } from '~/utils/research-retry'
+  import { hasResearchRetryEvidence, resolveResearchRetryQuery } from '~/utils/research-retry'
   import { createFlowNode } from '~/utils/research-graph'
   import {
     createResearchHistoryGraph,
@@ -104,7 +104,16 @@
     if (step.type !== 'complete') {
       nodeId = step.nodeId
       node = nodes.value.find((n) => n.id === nodeId)
-      if (node && (node.status !== step.type || step.type === 'error')) {
+      const reflectingOnFinishedNode =
+        step.type === 'generating_query_reasoning' &&
+        (node?.status === 'node_complete' ||
+          node?.status === 'no_evidence' ||
+          node?.status === 'error')
+      if (
+        node &&
+        !reflectingOnFinishedNode &&
+        (node.status !== step.type || step.type === 'error')
+      ) {
         // FIXME: currently `node_complete` is always triggered last,
         // so error is possibly overridden
         if (node.status === 'error' && step.type !== 'error') {
@@ -359,7 +368,10 @@
       })
       if (!isCurrent()) return
       if (retryNode) {
-        if (retryNode.id !== '0' && !searchResults.value[retryNode.id]?.learnings?.length) {
+        if (
+          !isRootNode(retryNode.id) &&
+          !hasResearchRetryEvidence(searchResults.value, retryNode.id)
+        ) {
           return
         }
 

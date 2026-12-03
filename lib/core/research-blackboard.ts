@@ -131,7 +131,8 @@ export function createResearchBlackboard({
     followUpQuestions?: string[]
     error?: string
   }): BlackboardLearning[] {
-    const verifiedLearnings = status === 'verified' ? outcomeLearnings : []
+    // A worker may encounter an error after verifying evidence in an earlier extraction pass.
+    const verifiedLearnings = status === 'no_evidence' ? [] : outcomeLearnings
     pendingNodeIds.delete(nodeId)
     usedSearches++
     executedTasks.push({

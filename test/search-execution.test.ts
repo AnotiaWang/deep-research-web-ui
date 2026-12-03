@@ -95,7 +95,16 @@ describe('structured search execution', () => {
       },
       { learnings: [finding], relevantUrls: [url], followUpQuestions: ['Check details'] },
       {
-        queries: [{ ...plan, query: 'Acme official details', includeDomains: ['outside.example'] }],
+        decision: 'continue',
+        gaps: ['Official details'],
+        nextTasks: [
+          {
+            ...plan,
+            parentNodeId: '0-0',
+            query: 'Acme official details',
+            includeDomains: ['outside.example'],
+          },
+        ],
       },
       { learnings: [finding], relevantUrls: [url], followUpQuestions: [] },
     ])
@@ -412,9 +421,12 @@ describe('structured search execution', () => {
         followUpQuestions: ['Find the official announcement'],
       },
       {
-        queries: [
+        decision: 'continue',
+        gaps: ['Official announcement'],
+        nextTasks: [
           {
             ...plan,
+            parentNodeId: '0-0',
             query: 'Acme AI editor announcement',
             timeRange: 'year',
             intent: 'general',
@@ -443,7 +455,11 @@ describe('structured search execution', () => {
     mockModel([
       { queries: [plan] },
       { learnings: [finding], relevantUrls: [url], followUpQuestions: ['Check details'] },
-      { queries: [{ ...plan, query: 'Acme editor details' }] },
+      {
+        decision: 'continue',
+        gaps: ['Editor details'],
+        nextTasks: [{ ...plan, parentNodeId: '0-0', query: 'Acme editor details' }],
+      },
       { learnings: [], relevantUrls: [], followUpQuestions: [] },
     ])
     let count = 0
@@ -674,7 +690,7 @@ describe('on-demand page reading', () => {
   })
 })
 
-it('shares the page cache with recursive research branches', async () => {
+it('shares the page cache across research rounds', async () => {
   const page = {
     url,
     content: 'Official publication details for Acme.',
@@ -695,17 +711,26 @@ it('shares the page cache with recursive research branches', async () => {
     { queries: [plan] },
     read,
     { ...extracted, followUpQuestions: ['Check more details'] },
-    { queries: [plan] },
+    {
+      decision: 'continue',
+      gaps: ['More details'],
+      nextTasks: [{ ...plan, parentNodeId: '0-0', query: 'Acme source details' }],
+    },
     read,
     extracted,
   ])
   let calls = 0
-  const search: WebSearchFunction = async () => [source]
+  const searches: string[] = []
+  const search: WebSearchFunction = async (query) => {
+    searches.push(query)
+    return [source]
+  }
   search.readSource = async () => {
     calls++
     return page
   }
   const { result } = await run(search, { maxDepth: 2 })
+  assert.deepEqual(searches, [plan.query, 'Acme source details'])
   assert.equal(calls, 1)
   assert.equal(result.learnings.length, 1)
 })
