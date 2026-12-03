@@ -172,7 +172,10 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
     <div
       v-if="isOpen"
       ref="expandedRef"
-      class="max-h-96 overflow-y-auto border-t border-gray-200/80 dark:border-gray-800/80 px-3 sm:px-4 py-3"
+      tabindex="0"
+      role="region"
+      :aria-label="loading ? $t('modelThinking') : $t('modelThinkingComplete')"
+      class="max-h-96 overflow-y-auto border-t border-gray-200/80 dark:border-gray-800/80 px-3 sm:px-4 py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--ui-primary)"
       @scroll.passive="handleExpandedScroll"
     >
       <p class="text-sm text-gray-500 dark:text-gray-400 whitespace-pre-wrap break-words">
