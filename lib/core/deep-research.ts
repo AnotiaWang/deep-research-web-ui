@@ -194,8 +194,9 @@ export async function deepResearch({
     maxSearches,
   })
   const executedPlans = new Map<string, SearchPlan>()
-  let rootConstraints = searchConstraints
-  const constraintsForParent = (parentId: string) => executedPlans.get(parentId) ?? rootConstraints
+  let requestedSearchScope: SearchConstraints | undefined
+  const constraintsForParent = (parentId: string) =>
+    executedPlans.get(parentId) ?? searchConstraints
   let errorNodeId = anchorNodeId
   const currentResearchRound = () => currentDepth + blackboard.round - 1
 
@@ -208,6 +209,7 @@ export async function deepResearch({
         limit(() =>
           executeResearchNode(task, runtime, {
             searchConstraints: constraintsForParent(task.parentNodeId),
+            requestedSearchScope,
             numFollowUpQuestions,
             sourceUrls: readUrls,
           }),
@@ -279,12 +281,7 @@ export async function deepResearch({
           currentResearchRound(),
         )
         initialTasks = initialPlan.tasks
-        if (initialPlan.requestedSearchScope) {
-          rootConstraints = applySearchScopeDefaults(
-            rootConstraints ?? {},
-            initialPlan.requestedSearchScope,
-          )
-        }
+        requestedSearchScope = initialPlan.requestedSearchScope
       }
     }
     for (const task of initialTasks) blackboard.registerExistingNode(task.nodeId)
@@ -302,7 +299,9 @@ export async function deepResearch({
         anchorNodeId,
         language,
         searchLanguage,
-        searchConstraints: constraintsForParent(anchorNodeId),
+        searchConstraints: requestedSearchScope
+          ? applySearchScopeDefaults(constraintsForParent(anchorNodeId) ?? {}, requestedSearchScope)
+          : constraintsForParent(anchorNodeId),
         searchProvider: webSearchFunction.provider,
         aiConfig,
       })
@@ -347,7 +346,7 @@ export async function deepResearch({
               !retry && parentId === anchorNodeId
                 ? applySearchScopeDefaults(candidate, anchorDefaults)
                 : candidate
-            return resolveSearchPlan(plan, constraintsForParent(parentId))
+            return resolveSearchPlan(plan, constraintsForParent(parentId), requestedSearchScope)
           },
         )
         if (!tasks.length) break
@@ -512,10 +511,12 @@ async function executeResearchNode(
   }: ResearchRuntime,
   {
     searchConstraints,
+    requestedSearchScope,
     numFollowUpQuestions,
     sourceUrls = [],
   }: {
     searchConstraints?: SearchConstraints
+    requestedSearchScope?: SearchConstraints
     numFollowUpQuestions: number
     sourceUrls?: string[]
   },
@@ -527,7 +528,7 @@ async function executeResearchNode(
   const attemptedSearches: SearchPlan[] = []
   try {
     throwIfAborted(signal)
-    plan = resolveSearchPlan(searchPlanSchema.parse(task), searchConstraints)
+    plan = resolveSearchPlan(searchPlanSchema.parse(task), searchConstraints, requestedSearchScope)
     let searchResult: PartialProcessedSearchResult = {}
     let assessment: SearchAssessment | undefined
     let extractionRetried = false

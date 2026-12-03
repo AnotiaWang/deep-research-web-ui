@@ -321,6 +321,48 @@ describe('research agent loop', () => {
     assert.match(calls[0]!.at(-1)!, /exclude per-task comparison filters/)
   })
 
+  it('keeps comparison windows narrower than the requested research window', async () => {
+    const march = { startDate: '2026-03-01', endDate: '2026-03-31' }
+    const april = { startDate: '2026-04-01', endDate: '2026-04-30' }
+    const june = { startDate: '2026-06-01', endDate: '2026-07-15' }
+    mockModel([
+      respond({
+        requestedSearchScope: {
+          startDate: '2026-01-01',
+          endDate: '2026-06-30',
+          includeDomains: ['rail.example', 'records.example'],
+        },
+        queries: [
+          { ...task(schedule), ...march, includeDomains: ['docs.rail.example', 'other.example'] },
+          { ...task(schedule), ...april, includeDomains: ['records.example'] },
+        ],
+      }),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(continuation({ ...nextTask(schedule, '0'), ...june })),
+      extractCurrentSearch,
+    ])
+    const { steps, searches } = await run({
+      query: 'Use only first-half 2026 sources to compare March, April, and June',
+      maxDepth: 2,
+    })
+    assert.deepEqual(searches, [schedule, schedule, schedule])
+    assert.deepEqual(
+      steps
+        .filter((step) => step.type === 'searching')
+        .map(({ searchPlan }) => [
+          searchPlan?.startDate,
+          searchPlan?.endDate,
+          searchPlan?.includeDomains,
+        ]),
+      [
+        [march.startDate, march.endDate, ['docs.rail.example']],
+        [april.startDate, april.endDate, ['records.example']],
+        [june.startDate, '2026-06-30', ['rail.example', 'records.example']],
+      ],
+    )
+  })
+
   it('resolves the chosen parent before validating dates so the entire valid batch can run', async () => {
     mockModel([
       respond({ queries: [{ ...task(schedule), timeRange: 'week' }, task(costs)] }),

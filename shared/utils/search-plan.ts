@@ -36,17 +36,61 @@ export class InvalidSearchDateRangeError extends Error {
   }
 }
 
-/** Parent time windows and domain restrictions stay fixed during deeper searches and recovery. */
-export function resolveSearchPlan(plan: SearchPlan, inherited?: SearchConstraints): SearchPlan {
+const timeRanges = ['day', 'week', 'month', 'year'] as const
+
+function constrainTimeWindow(
+  plan: SearchPlan,
+  scope?: SearchConstraints,
+): SearchConstraints | undefined {
+  if (scope?.startDate || scope?.endDate) {
+    return {
+      startDate: [scope.startDate, plan.startDate].filter(Boolean).sort().at(-1),
+      endDate: [scope.endDate, plan.endDate].filter(Boolean).sort()[0],
+    }
+  }
+  if (!scope?.timeRange) return
+  if (
+    !plan.startDate &&
+    !plan.endDate &&
+    plan.timeRange &&
+    timeRanges.indexOf(plan.timeRange) < timeRanges.indexOf(scope.timeRange)
+  ) {
+    return { timeRange: plan.timeRange }
+  }
+  return { timeRange: scope.timeRange }
+}
+
+function constrainDomains(domains: string[] | undefined, scope: string[] | undefined) {
+  if (!scope?.length) return
+  const matches = domains?.filter((domain) => {
+    const name = domain.toLowerCase()
+    return scope.some((item) => {
+      const allowed = item.toLowerCase()
+      return name === allowed || name.endsWith(`.${allowed}`)
+    })
+  })
+  return matches?.length ? matches : scope
+}
+
+/** Inherited filters stay fixed. A research-wide date window bounds each individual task. */
+export function resolveSearchPlan(
+  plan: SearchPlan,
+  inherited?: SearchConstraints,
+  requestedScope?: SearchConstraints,
+): SearchPlan {
   const hasInheritedTime = inherited?.timeRange || inherited?.startDate || inherited?.endDate
+  const window = hasInheritedTime ? inherited : constrainTimeWindow(plan, requestedScope)
+  const domains = inherited?.includeDomains?.length
+    ? inherited.includeDomains
+    : constrainDomains(plan.includeDomains, requestedScope?.includeDomains)
   const result = {
     ...plan,
-    ...(inherited?.includeDomains?.length ? { includeDomains: [...inherited.includeDomains] } : {}),
-    ...(hasInheritedTime
+    ...(domains?.length ? { includeDomains: [...domains] } : {}),
+    ...(window
       ? {
-          timeRange: inherited.timeRange,
-          startDate: inherited.startDate,
-          endDate: inherited.endDate,
+          timeRange: window.timeRange,
+          startDate: window.startDate,
+          endDate: window.endDate,
         }
       : {}),
   }

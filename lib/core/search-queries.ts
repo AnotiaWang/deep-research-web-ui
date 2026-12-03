@@ -80,7 +80,7 @@ export function generateSearchQueries({
     `Generate up to ${numQueries} distinct web search tasks. Return fewer when the focus is narrow.`,
     searchPlanningRules,
     searchQueryGuidance(searchProvider),
-    'Use requestedSearchScope only for date and domain limits the original user explicitly requires across the entire research. Omit it if the user specified no such limits. Exclude inferred defaults and exclude per-task comparison filters.',
+    'Use requestedSearchScope only for date and domain limits the original user explicitly requires across the entire research. Omit it if the user specified no such limits. Exclude inferred defaults and exclude per-task comparison filters. Use absolute dates for task windows inside a requested absolute date window.',
     searchConstraints
       ? `Inherited search constraints (keep the time window and domain restrictions): ${JSON.stringify(searchConstraints)}`
       : '',
