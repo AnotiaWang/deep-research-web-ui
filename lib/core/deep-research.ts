@@ -194,9 +194,8 @@ export async function deepResearch({
     maxSearches,
   })
   const executedPlans = new Map<string, SearchPlan>()
-  let anchorConstraints = searchConstraints
   const constraintsForParent = (parentId: string) =>
-    executedPlans.get(parentId) ?? anchorConstraints
+    executedPlans.get(parentId) ?? searchConstraints
   let errorNodeId = anchorNodeId
   const currentResearchRound = () => currentDepth + blackboard.round - 1
 
@@ -290,14 +289,13 @@ export async function deepResearch({
       blackboard.remainingRounds() > 0 &&
       blackboard.remainingSearches() > 0
     ) {
-      const initialPlans = [...executedPlans.values()]
-      anchorConstraints = sharedInitialConstraints(initialPlans, searchConstraints)
+      const anchorDefaults = inferAnchorDefaults([...executedPlans.values()])
       const orchestrator = createResearchOrchestrator({
         rootQuery,
         anchorNodeId,
         language,
         searchLanguage,
-        searchConstraints: anchorConstraints,
+        searchConstraints: constraintsForParent(anchorNodeId),
         searchProvider: webSearchFunction.provider,
         aiConfig,
       })
@@ -334,7 +332,17 @@ export async function deepResearch({
           signal,
         )
         if (!result || result.decision === 'finish') break
-        const tasks = blackboard.planTasks(result.nextTasks, maxNextTasks, constraintsForParent)
+        const tasks = blackboard.planTasks(
+          result.nextTasks,
+          maxNextTasks,
+          (candidate, parentId) => {
+            const plan =
+              !retry && parentId === anchorNodeId
+                ? applyAnchorDefaults(candidate, anchorDefaults)
+                : candidate
+            return resolveSearchPlan(plan, constraintsForParent(parentId))
+          },
+        )
         if (!tasks.length) break
         for (const task of tasks) {
           progress({
@@ -371,14 +379,11 @@ export async function deepResearch({
   return { learnings: finalLearnings }
 }
 
-function sharedInitialConstraints(
-  plans: SearchPlan[],
-  explicitConstraints?: SearchConstraints,
-): SearchConstraints | undefined {
+function inferAnchorDefaults(plans: SearchPlan[]): SearchConstraints {
   const first = plans[0]
-  if (!first) return explicitConstraints
+  if (!first) return {}
 
-  // Only restrictions shared across initial branches apply to anchor-level searches.
+  // Shared initial filters provide defaults for cross-cutting searches without their own scope.
   const domainKey = (domains?: string[]) => normalizeSearchDomains(domains).join(',')
   const domains = domainKey(first.includeDomains)
   const hasSharedDomains =
@@ -389,15 +394,22 @@ function sharedInitialConstraints(
       ({ timeRange, startDate, endDate }) =>
         timeRange === first.timeRange && startDate === first.startDate && endDate === first.endDate,
     )
-  if (!hasSharedDomains && !hasSharedWindow) return explicitConstraints
   return {
-    ...explicitConstraints,
     ...(hasSharedDomains && { includeDomains: first.includeDomains }),
     ...(hasSharedWindow && {
       timeRange: first.timeRange,
       startDate: first.startDate,
       endDate: first.endDate,
     }),
+  }
+}
+
+function applyAnchorDefaults(plan: SearchPlan, defaults: SearchConstraints): SearchPlan {
+  const { includeDomains, ...timeWindow } = defaults
+  return {
+    ...plan,
+    ...(!plan.includeDomains?.length && includeDomains && { includeDomains }),
+    ...(!(plan.timeRange || plan.startDate || plan.endDate) && timeWindow),
   }
 }
 

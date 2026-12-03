@@ -6,6 +6,7 @@ import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
 import { resolveResearchRetryDepth } from '../app/utils/research-retry.ts'
 import { deepResearch, type ResearchStep } from '../lib/core/deep-research.ts'
 import type { WebSearchFunction } from '../lib/core/web-search.ts'
+import type { SearchPlan } from '../shared/utils/search-plan.ts'
 
 const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV1 }
 const originalModel = globals.getLanguageModel
@@ -21,7 +22,7 @@ const details = 'Construction timeline'
 const task = (query: string) => ({ query, researchGoal: goal })
 const nextTask = (query: string, parentNodeId: string) => ({ ...task(query), parentNodeId })
 const planning = (...queries: string[]) => ({ queries: queries.map(task) })
-const continuation = (...nextTasks: ReturnType<typeof nextTask>[]) => ({
+const continuation = (...nextTasks: Array<SearchPlan & { parentNodeId: string }>) => ({
   decision: 'continue',
   gaps: ['Check project records'],
   nextTasks,
@@ -227,6 +228,59 @@ describe('research agent loop', () => {
     const lastSearch = steps.filter((step) => step.type === 'searching').at(-1)?.searchPlan
     assert.deepEqual(lastSearch, { ...task(combined), ...scope, timeRange: undefined })
     assert.match(calls[4]!.at(-1)!, /"includeDomains":\["docs.example.com","example.com"\]/)
+  })
+
+  it('preserves root-level comparison filters when initial searches happened to share a scope', async () => {
+    const initialScope = { timeRange: 'week' as const, includeDomains: ['rail.example'] }
+    mockModel([
+      respond({
+        queries: [
+          { ...task(schedule), ...initialScope },
+          { ...task(costs), ...initialScope },
+        ],
+      }),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(
+        continuation(
+          { ...nextTask(schedule, '0'), timeRange: 'month' as const },
+          { ...nextTask(costs, 'unknown-node'), includeDomains: ['records.example'] },
+        ),
+      ),
+      extractCurrentSearch,
+      extractCurrentSearch,
+    ])
+    const { steps, searches } = await run({ maxDepth: 2 })
+    assert.deepEqual(searches, [schedule, costs, schedule, costs])
+    const plans = steps.filter((step) => step.type === 'searching').map((step) => step.searchPlan)
+    assert.equal(plans[2]?.timeRange, 'month')
+    assert.deepEqual(plans[2]?.includeDomains, initialScope.includeDomains)
+    assert.equal(plans[3]?.timeRange, initialScope.timeRange)
+    assert.deepEqual(plans[3]?.includeDomains, ['records.example'])
+  })
+
+  it('enforces request-level scope on the root even when a follow-up supplies its own filters', async () => {
+    const scope = { timeRange: 'week' as const, includeDomains: ['rail.example'] }
+    mockModel([
+      respond(planning(schedule)),
+      extractCurrentSearch,
+      respond(
+        continuation({
+          ...nextTask(combined, '0'),
+          timeRange: 'month' as const,
+          includeDomains: ['records.example'],
+        }),
+      ),
+      extractCurrentSearch,
+    ])
+    const { steps } = await run({ maxDepth: 2, searchConstraints: scope })
+    const lastSearch = steps.filter((step) => step.type === 'searching').at(-1)?.searchPlan
+    assert.deepEqual(lastSearch, {
+      ...task(combined),
+      ...scope,
+      startDate: undefined,
+      endDate: undefined,
+    })
   })
 
   it('resolves the chosen parent before validating dates so the entire valid batch can run', async () => {
