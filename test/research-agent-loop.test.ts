@@ -526,6 +526,25 @@ describe('research agent loop', () => {
     assert.equal(result.learnings[0]?.learning, findingFor(schedule))
   })
 
+  it('keeps existing evidence and starts no searches after the initial plan is truncated', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const requestedSearchScope = { includeDomains: ['rail.example'], startDate: '2026-03-01' }
+    const calls = mockModel([
+      () => streamOutput({ ...planning(schedule), requestedSearchScope }, 'length'),
+      extractCurrentSearch,
+    ])
+    const learnings = [{ url: 'https://rail.example/plan', learning: 'Verified evidence' }]
+    const { steps, searches, result } = await run({ learnings, maxDepth: 1 })
+    assert.equal(calls.length, 1)
+    assert.deepEqual(searches, [])
+    assert.ok(steps.every((step) => step.type !== 'generated_query'))
+    const error = steps.find((step) => step.type === 'error')
+    assert.equal(error?.nodeId, '0')
+    assert.match(error?.message ?? '', /truncated/)
+    assert.deepEqual(result.learnings, learnings)
+    assert.deepEqual(steps.at(-1), { type: 'complete', learnings })
+  })
+
   it('keeps verified evidence when the reflection provider fails after returning a plan', async (t) => {
     t.mock.method(console, 'error', () => {})
     const upstreamError = Object.assign(new Error('Incorrect API key provided: sk-test-key'), {

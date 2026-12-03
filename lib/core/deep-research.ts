@@ -440,9 +440,7 @@ async function generateInitialTasks(
   )) {
     throwIfAborted(options.signal)
     if (chunk.type === 'object' && chunk.value.queries) {
-      requestedSearchScope = searchQueriesTypeSchema.shape.requestedSearchScope.safeParse(
-        chunk.value.requestedSearchScope,
-      ).data
+      requestedSearchScope = chunk.value.requestedSearchScope
       tasks = []
       for (const [index, candidate] of chunk.value.queries.entries()) {
         if (tasks.length >= options.numQueries) break
@@ -460,17 +458,18 @@ async function generateInitialTasks(
     } else if (chunk.type === 'reasoning') {
       progress({ type: 'generating_query_reasoning', delta: chunk.delta, nodeId: anchorNodeId })
     } else if (chunk.type === 'error' || chunk.type === 'bad-end') {
-      requestedSearchScope = undefined
       const message = chunk.type === 'error' ? chunk.message : structuredOutputError(chunk)
       progress({ type: 'error', message, nodeId: anchorNodeId })
-      break
+      return { tasks: [] }
     }
   }
+  const validatedScope =
+    searchQueriesTypeSchema.shape.requestedSearchScope.parse(requestedSearchScope)
   progress({ type: 'node_complete', nodeId: anchorNodeId })
   for (const task of tasks) {
     progress({ type: 'generated_query', query: task.query, result: task, nodeId: task.nodeId })
   }
-  return { tasks, requestedSearchScope }
+  return { tasks, requestedSearchScope: validatedScope }
 }
 
 async function reflectOnRound(
