@@ -606,4 +606,32 @@ describe('research agent loop', () => {
       assert.equal(steps.at(-1)?.type, 'complete')
     })
   }
+
+  it('honors the original prompt scope when source refinement falls back to search', async () => {
+    const scope = {
+      includeDomains: ['rail.example'],
+      startDate: '2026-03-01',
+      endDate: '2026-03-31',
+    }
+    const calls = mockModel([
+      respond({ ...planning(schedule), requestedSearchScope: scope }),
+      extractCurrentSearch,
+    ])
+    const webSearchFunction: WebSearchFunction = async (_, options) => {
+      assert.deepEqual(options?.includeDomains, scope.includeDomains)
+      assert.equal(options?.startDate, scope.startDate)
+      assert.equal(options?.endDate, scope.endDate)
+      return [evidenceFor(schedule)]
+    }
+    webSearchFunction.readSource = async () => undefined
+    const { steps, result } = await run({
+      query: 'Check the dates in the report',
+      originalQuery: 'Use only March 2026 articles on rail.example',
+      sourceUrls: [evidenceFor(schedule).url],
+      webSearchFunction,
+    })
+    assert.equal(result.learnings.length, 1)
+    assert.equal(calls.length, 2)
+    assert.ok(steps.every((step) => step.type !== 'error'))
+  })
 })

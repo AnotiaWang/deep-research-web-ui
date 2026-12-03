@@ -117,6 +117,7 @@ export async function generateFallbackSearchPlan({
 }) {
   const generated = generateSearchQueries({ ...params, numQueries: 1 })
   let fallback: PartialSearchQuery | undefined
+  let requestedSearchScope: SearchConstraints | undefined
   for await (const chunk of parseStreamingJson(
     generated.fullStream,
     searchQueriesTypeSchema,
@@ -125,6 +126,7 @@ export async function generateFallbackSearchPlan({
     throwIfAborted(params.signal)
     if (chunk.type === 'object' && chunk.value.queries?.[0]) {
       fallback = chunk.value.queries[0]
+      requestedSearchScope = chunk.value.requestedSearchScope
     } else if (chunk.type === 'error' || chunk.type === 'bad-end') {
       throw new Error(chunk.type === 'error' ? chunk.message : structuredOutputError(chunk))
     } else if (chunk.type === 'reasoning') {
@@ -132,5 +134,9 @@ export async function generateFallbackSearchPlan({
     }
   }
   if (!fallback) throw new Error('No search query generated for source follow-up.')
-  return resolveSearchPlan(searchPlanSchema.parse(fallback), params.searchConstraints)
+  return resolveSearchPlan(
+    searchPlanSchema.parse(fallback),
+    params.searchConstraints,
+    searchQueriesTypeSchema.shape.requestedSearchScope.parse(requestedSearchScope),
+  )
 }
