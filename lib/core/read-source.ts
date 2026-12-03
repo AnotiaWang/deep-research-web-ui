@@ -1,5 +1,6 @@
 import { isReadableUrl } from '~~/shared/utils/source-url'
 import pLimit from 'p-limit'
+import { normalizeConcurrencyLimit } from '~~/lib/core/rate-limit'
 import { abortable, throwIfAborted } from '~~/shared/utils/abort'
 import type { WebSearchResult } from '~~/shared/types/types'
 
@@ -11,10 +12,18 @@ export type ReadSourceFunction = (
 export const sourceReadLimits = { perNode: 2, perRun: 6, concurrency: 2, timeoutMs: 20_000 }
 
 /** A fresh runtime per research operation, shared by all recursive branches. */
-export function createSourceReader(readSource?: ReadSourceFunction, signal?: AbortSignal) {
+export function createSourceReader(
+  readSource?: ReadSourceFunction,
+  signal?: AbortSignal,
+  options?: { concurrency?: number },
+) {
   const pages = new Map<string, WebSearchResult>()
   const requests = new Map<string, Promise<WebSearchResult | undefined>>()
-  const limit = pLimit(sourceReadLimits.concurrency)
+  const concurrency = Math.min(
+    sourceReadLimits.concurrency,
+    normalizeConcurrencyLimit(options?.concurrency, sourceReadLimits.concurrency),
+  )
+  const limit = pLimit(concurrency)
   const key = (url: string) => {
     const parsed = new URL(url)
     parsed.hash = ''
