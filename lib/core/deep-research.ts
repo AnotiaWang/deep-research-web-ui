@@ -191,6 +191,9 @@ export async function deepResearch({
     maxSearches,
   })
   const executedPlans = new Map<string, SearchPlan>()
+  let anchorConstraints = searchConstraints
+  const constraintsForParent = (parentId: string) =>
+    executedPlans.get(parentId) ?? anchorConstraints
   let errorNodeId = anchorNodeId
 
   async function runRound(tasks: ResearchNodeTask[]) {
@@ -201,7 +204,7 @@ export async function deepResearch({
       tasks.map((task) =>
         limit(() =>
           executeResearchNode(task, runtime, {
-            searchConstraints: executedPlans.get(task.parentNodeId) ?? searchConstraints,
+            searchConstraints: constraintsForParent(task.parentNodeId),
             numFollowUpQuestions,
             sourceUrls: readUrls,
           }),
@@ -283,12 +286,14 @@ export async function deepResearch({
       blackboard.remainingRounds() > 0 &&
       blackboard.remainingSearches() > 0
     ) {
+      const initialPlans = [...executedPlans.values()]
+      anchorConstraints = sharedInitialConstraints(initialPlans, searchConstraints)
       const orchestrator = createResearchOrchestrator({
         rootQuery,
         anchorNodeId,
         language,
         searchLanguage,
-        searchConstraints: (retry && executedPlans.get(retry.id)) ?? searchConstraints,
+        searchConstraints: anchorConstraints,
         searchProvider: webSearchFunction.provider,
         aiConfig,
       })
@@ -325,7 +330,7 @@ export async function deepResearch({
           signal,
         )
         if (!result || result.decision === 'finish') break
-        const tasks = blackboard.planTasks(result.nextTasks, maxNextTasks)
+        const tasks = blackboard.planTasks(result.nextTasks, maxNextTasks, constraintsForParent)
         if (!tasks.length) break
         for (const task of tasks) {
           progress({
@@ -359,6 +364,37 @@ export async function deepResearch({
   const finalLearnings = blackboard.getFinalLearnings()
   if (anchorNodeId === '0') progress({ type: 'complete', learnings: finalLearnings })
   return { learnings: finalLearnings }
+}
+
+function sharedInitialConstraints(
+  plans: SearchPlan[],
+  explicitConstraints?: SearchConstraints,
+): SearchConstraints | undefined {
+  const first = plans[0]
+  if (!first) return explicitConstraints
+
+  // Only restrictions shared across initial branches apply to anchor-level searches.
+  const domainKey = (domains?: string[]) =>
+    [...new Set(domains?.map((domain) => domain.toLowerCase()))].sort().join(',')
+  const domains = domainKey(first.includeDomains)
+  const hasSharedDomains =
+    domains && plans.every((plan) => domainKey(plan.includeDomains) === domains)
+  const hasSharedWindow =
+    (first.timeRange || first.startDate || first.endDate) &&
+    plans.every(
+      ({ timeRange, startDate, endDate }) =>
+        timeRange === first.timeRange && startDate === first.startDate && endDate === first.endDate,
+    )
+  if (!hasSharedDomains && !hasSharedWindow) return explicitConstraints
+  return {
+    ...explicitConstraints,
+    ...(hasSharedDomains && { includeDomains: first.includeDomains }),
+    ...(hasSharedWindow && {
+      timeRange: first.timeRange,
+      startDate: first.startDate,
+      endDate: first.endDate,
+    }),
+  }
 }
 
 async function generateInitialTasks(

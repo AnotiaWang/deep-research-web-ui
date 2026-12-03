@@ -203,6 +203,55 @@ describe('research agent loop', () => {
     assert.equal(result.learnings.length, 3)
   })
 
+  it('retains date and domain restrictions shared by the initial plans when reanchoring', async () => {
+    const scope = {
+      startDate: '2026-03-01',
+      endDate: '2026-03-31',
+      includeDomains: ['docs.example.com', 'example.com'],
+    }
+    const calls = mockModel([
+      respond({
+        queries: [
+          { ...task(schedule), ...scope },
+          { ...task(costs), ...scope, includeDomains: [...scope.includeDomains].reverse() },
+        ],
+      }),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(continuation(nextTask(combined, 'unknown-node'))),
+      extractCurrentSearch,
+    ])
+    const { steps } = await run({ maxDepth: 2 })
+    assert.deepEqual(emittedNodes(steps).at(-1), [combined, '0-2', '0'])
+    const lastSearch = steps.filter((step) => step.type === 'searching').at(-1)?.searchPlan
+    assert.deepEqual(lastSearch, { ...task(combined), ...scope, timeRange: undefined })
+    assert.match(calls[4]!.at(-1)!, /"includeDomains":\["docs.example.com","example.com"\]/)
+  })
+
+  it('resolves the chosen parent before validating dates so the entire valid batch can run', async () => {
+    mockModel([
+      respond({ queries: [{ ...task(schedule), timeRange: 'week' }, task(costs)] }),
+      extractCurrentSearch,
+      extractCurrentSearch,
+      respond(
+        continuation(
+          { ...nextTask(combined, '0-0'), startDate: '2026-03-31', endDate: '2026-03-01' },
+          nextTask(details, '0-1'),
+        ),
+      ),
+      extractCurrentSearch,
+      extractCurrentSearch,
+    ])
+    const { steps, searches } = await run({ maxDepth: 2 })
+    assert.deepEqual(searches, [schedule, costs, combined, details])
+    const plans = steps.filter((step) => step.type === 'searching').map((step) => step.searchPlan)
+    assert.equal(plans[2]?.timeRange, 'week')
+    assert.equal(plans[2]?.startDate, undefined)
+    assert.equal(plans[2]?.endDate, undefined)
+    assert.equal(plans[3]?.timeRange, undefined)
+    assert.ok(steps.every((step) => step.type !== 'error'))
+  })
+
   it('executes the saved node and anchors further rounds within its retry subtree', async () => {
     const anchor = '0-1-0'
     const calls = mockModel([

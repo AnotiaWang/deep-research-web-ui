@@ -93,15 +93,19 @@ export function createResearchBlackboard({
   function planTasks(
     candidates: Array<SearchPlan & { parentNodeId?: string }>,
     maxCount: number,
+    constraintsForParent?: (parentNodeId: string) => SearchConstraints | undefined,
   ): PlannedBlackboardTask[] {
     // Reserve slots for planned tasks until their outcomes count as used searches.
     const limit = Math.floor(Math.min(maxCount, remainingSearches() - pendingNodeIds.size))
     const selected = new Map<string, SearchPlan & { parentNodeId?: string }>()
-    for (const { parentNodeId, ...candidate } of candidates) {
+    for (const { parentNodeId: requestedParent, ...candidate } of candidates) {
       if (selected.size >= limit) break
       const key = normalizeQueryKey(candidate.query)
       if (!key || seenQueries.has(key) || selected.has(key)) continue
-      selected.set(key, { ...resolveSearchPlan(candidate, baseConstraints), parentNodeId })
+      const parentNodeId =
+        requestedParent && isValidParentNodeId(requestedParent) ? requestedParent : anchorNodeId
+      const constraints = constraintsForParent?.(parentNodeId) ?? baseConstraints
+      selected.set(key, { ...resolveSearchPlan(candidate, constraints), parentNodeId })
     }
 
     return Array.from(selected, ([key, { parentNodeId, ...plan }]) => {
