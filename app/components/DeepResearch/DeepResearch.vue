@@ -14,7 +14,11 @@
   import type { Ref } from 'vue'
   import { useServerMode } from '~/composables/useServerMode'
   import { collectResearchResult } from '~/utils/research-result'
-  import { resolveResearchRetryQuery } from '~/utils/research-retry'
+  import {
+    hasResearchRetryEvidence,
+    resolveResearchRetryDepth,
+    resolveResearchRetryQuery,
+  } from '~/utils/research-retry'
   import { createFlowNode } from '~/utils/research-graph'
   import {
     createResearchHistoryGraph,
@@ -24,6 +28,7 @@
   import { abortable } from '~~/shared/utils/abort'
   import type { ResearchHistoryGraph, ResearchHistoryNodeStatus } from '~/types/history'
   import type {
+    ExtractionReasoningPass,
     ResearchFeedbackSnapshot,
     ResearchInputSnapshot,
     ResearchResult,
@@ -37,6 +42,7 @@
     label: string
     /** The research goal of this node. Generated from parent node. */
     researchGoal?: string
+    researchRound?: number
     searchPlan?: SearchPlan
     searchAttempt?: number
     searchAssessment?: SearchAssessment
@@ -45,6 +51,8 @@
     generateQueriesReasoning?: string
     /** Reasoning content when generating learnings for this iteration. */
     generateLearningsReasoning?: string
+    generateLearningsReasoningPasses?: ExtractionReasoningPass[]
+    activeExtractionPassId?: string
     searchResults?: WebSearchResult[]
     /** Learnings from search results */
     learnings?: ProcessedSearchResult['learnings']
@@ -104,7 +112,16 @@
     if (step.type !== 'complete') {
       nodeId = step.nodeId
       node = nodes.value.find((n) => n.id === nodeId)
-      if (node && (node.status !== step.type || step.type === 'error')) {
+      const reflectingOnFinishedNode =
+        step.type === 'generating_query_reasoning' &&
+        (node?.status === 'node_complete' ||
+          node?.status === 'no_evidence' ||
+          node?.status === 'error')
+      if (
+        node &&
+        !reflectingOnFinishedNode &&
+        (node.status !== step.type || step.type === 'error')
+      ) {
         // FIXME: currently `node_complete` is always triggered last,
         // so error is possibly overridden
         if (node.status === 'error' && step.type !== 'error') {
@@ -155,6 +172,7 @@
         if (!isRootNode(node.id)) {
           node.label = step.result.query ?? ''
           node.researchGoal = step.result.researchGoal
+          node.researchRound = step.researchRound ?? node.researchRound
         }
         break
       }
@@ -189,12 +207,24 @@
       case 'processing_search_result_reasoning': {
         if (node) {
           node.generateLearningsReasoning = (node.generateLearningsReasoning ?? '') + step.delta
+          node.activeExtractionPassId = step.passId
+          if (step.passId && step.passKind) {
+            node.generateLearningsReasoningPasses ??= []
+            const passes = node.generateLearningsReasoningPasses
+            const pass = passes.find(({ id }) => id === step.passId)
+            if (pass) {
+              pass.content += step.delta
+            } else {
+              passes.push({ id: step.passId, kind: step.passKind, content: step.delta })
+            }
+          }
         }
         break
       }
 
       case 'processing_search_result': {
         if (node) {
+          node.activeExtractionPassId = step.passId
           node.learnings = step.result.learnings || []
         }
         break
@@ -324,11 +354,10 @@
 
       if (retryNode) {
         query = resolveResearchRetryQuery(originalQuery, retryNode)
-        // Set the search depth and breadth to its parent's
+        // Graph ancestry still determines retry breadth. The original round determines depth.
         if (!isRootNode(retryNode.id)) {
-          const parentId = parentNodeId(retryNode.id)!
-          currentDepth = nodeDepth(parentId)
-          breadth = searchBreadth(breadth, parentId)
+          currentDepth = resolveResearchRetryDepth(retryNode)
+          breadth = searchBreadth(breadth, parentNodeId(retryNode.id)!)
         }
         // Collect all parent nodes' learnings and visitedUrls
         const parentNodes = nodes.value.filter((n) => isParentNode(n.id, retryNode.id))
@@ -359,7 +388,10 @@
       })
       if (!isCurrent()) return
       if (retryNode) {
-        if (retryNode.id !== '0' && !searchResults.value[retryNode.id]?.learnings?.length) {
+        if (
+          !isRootNode(retryNode.id) &&
+          !hasResearchRetryEvidence(searchResults.value, retryNode.id)
+        ) {
           return
         }
 
@@ -402,6 +434,8 @@
       node.searchResults = undefined
       node.learnings = undefined
       node.generateLearningsReasoning = undefined
+      node.generateLearningsReasoningPasses = undefined
+      node.activeExtractionPassId = undefined
       node.generateQueriesReasoning = undefined
 
       // Remove related search results

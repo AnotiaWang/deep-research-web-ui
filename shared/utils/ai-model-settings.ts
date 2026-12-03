@@ -61,16 +61,31 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
   const openAiModel = getOpenAiModelId(model)
   const usesGpt6 = Object.hasOwn(gpt6Models, openAiModel)
   const openAiEfforts = getOpenAiEfforts(openAiModel)
+  const openAiTools = /^(gpt-6(?:\.[12])?(?:-|$)|gpt-5(?:[.-]|$)|o3$|o4-mini$)/.test(openAiModel)
+  const gatewayModel = model.replace(
+    /^(?:openrouter\/)?(?:(?:anthropic|google|vertex_ai|vertex-ai|gemini)\/)?/,
+    '',
+  )
+  const gatewayTools = openAiTools || /^(claude|gemini)-/.test(gatewayModel)
+  const deepSeekModel = model.replace(/^(?:pro\/)?deepseek-ai\//, '')
+  const deepSeekTools = /^deepseek-(v4(?:\.\d+)?(?:-|$)|flash(?:-|$))/.test(deepSeekModel)
 
   switch (config.provider) {
     case 'deepseek':
       return {
         efforts: deepSeekEffortModels.has(model) ? (['none', 'low', 'high', 'max'] as const) : [],
+        supportsNativeTools: deepSeekTools,
       }
     case 'siliconflow':
-      return { efforts: siliconFlowEffortModels.has(model) ? (['high', 'max'] as const) : [] }
+      return {
+        efforts: siliconFlowEffortModels.has(model) ? (['high', 'max'] as const) : [],
+        supportsNativeTools: deepSeekTools,
+      }
     case 'ollama':
-      return { efforts: /^gpt-oss(:|$)/.test(model) ? commonEfforts : optionalEfforts }
+      return {
+        efforts: /^gpt-oss(:|$)/.test(model) ? commonEfforts : optionalEfforts,
+        supportsNativeTools: false,
+      }
     case '302-ai':
       return {
         efforts:
@@ -79,17 +94,19 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
             : /^(o3|o3-mini|o4-mini)$/.test(openAiModel)
               ? commonEfforts
               : [],
+        supportsNativeTools: openAiTools,
       }
     case 'openrouter':
     case 'requesty':
-      return { efforts: openAiEfforts ?? gatewayEfforts }
+      return { efforts: openAiEfforts ?? gatewayEfforts, supportsNativeTools: gatewayTools }
     case 'openai-compatible':
     case 'litellm':
       return {
         efforts: openAiEfforts ?? gatewayEfforts,
         useCompletionTokenLimit: usesGpt6,
+        supportsNativeTools: config.provider === 'litellm' ? gatewayTools : openAiTools,
       }
     default:
-      return { efforts: [] }
+      return { efforts: [], supportsNativeTools: false }
   }
 }

@@ -2,7 +2,7 @@
   import type { DeepResearchNode } from './DeepResearch.vue'
   import { renderSafeMarkdown, toSafeHttpUrl } from '~/utils/markdown'
 
-  defineProps<{
+  const props = defineProps<{
     node: DeepResearchNode
     disabled?: boolean
   }>()
@@ -10,6 +10,12 @@
   defineEmits<{
     (e: 'retry', nodeId: string): void
   }>()
+
+  const isExtracting = computed(
+    () =>
+      props.node.status === 'processing_search_result_reasoning' ||
+      props.node.status === 'processing_search_result',
+  )
 </script>
 
 <template>
@@ -160,14 +166,26 @@
       {{ $t('webBrowsing.learnings') }}
     </h3>
 
+    <template v-if="node.generateLearningsReasoningPasses?.length">
+      <ReasoningAccordion
+        v-for="pass in node.generateLearningsReasoningPasses"
+        :key="`${node.id}-learnings-${pass.id}`"
+        :model-value="pass.content"
+        :label="
+          node.generateLearningsReasoningPasses.length > 1
+            ? $t(`extractionReasoningPasses.${pass.kind}`)
+            : undefined
+        "
+        class="my-2"
+        :loading="isExtracting && node.activeExtractionPassId === pass.id"
+      />
+    </template>
     <ReasoningAccordion
-      v-if="node.generateLearningsReasoning"
-      v-model="node.generateLearningsReasoning"
+      v-else-if="node.generateLearningsReasoning"
+      :key="`${node.id}-learnings`"
+      :model-value="node.generateLearningsReasoning"
       class="my-2"
-      :loading="
-        node.status === 'processing_search_result_reasoning' ||
-        node.status === 'processing_search_result'
-      "
+      :loading="isExtracting"
     />
     <template v-for="({ learning }, index) in node.learnings" :key="index">
       <p
@@ -188,6 +206,7 @@
       <!-- Set loading default to true, because currently don't know how to handle it otherwise -->
       <ReasoningAccordion
         v-if="node.generateQueriesReasoning"
+        :key="`${node.id}-queries`"
         v-model="node.generateQueriesReasoning"
         :loading="
           node.status === 'generating_query_reasoning' || node.status === 'generating_query'

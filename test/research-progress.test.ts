@@ -7,9 +7,11 @@ import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
 import { deepResearch, type ResearchStep } from '../lib/core/deep-research.ts'
 import {
   createResearchHistoryGraph,
+  researchHistoryGraphSchema,
   restoreResearchHistoryGraph,
 } from '../app/utils/research-history-graph.ts'
 import { collectResearchResult } from '../app/utils/research-result.ts'
+import { resolveResearchRetryDepth } from '../app/utils/research-retry.ts'
 import { isRootNode } from '../app/utils/tree-node.ts'
 
 // Run the component's actual progress handler without requiring a browser or mounting Vue Flow.
@@ -81,7 +83,7 @@ describe('research progress evidence persistence', () => {
         relevantUrls: [source.url],
         followUpQuestions: ['Find pricing'],
       },
-      {}, // Invalid follow-up plan: the error is emitted on the already completed parent.
+      { decision: 'continue', gaps: ['Pricing'] }, // Missing nextTasks on a completed parent.
     ]
     globals.getLanguageModel = () =>
       new MockLanguageModelV1({
@@ -142,6 +144,42 @@ describe('research progress evidence persistence', () => {
     handle({ type: 'error', nodeId: '0-0', message: 'Extraction failed' })
     const restored = restoreResearchHistoryGraph(createResearchHistoryGraph(nodes.value))
     assert.deepEqual(collectResearchResult(Object.values(restored.searchResults)).learnings, [])
+  })
+
+  it('attaches reflection reasoning to a completed node while keeping its history status', () => {
+    const { nodes, handle } = progressHarness()
+    handle({
+      type: 'generating_query',
+      nodeId: '0-0',
+      parentNodeId: '0',
+      result: { query: 'Acme' },
+    })
+    const learnings = [{ url: 'https://example.com', learning: 'Verified finding' }]
+    handle({ type: 'node_complete', nodeId: '0-0', result: { learnings, followUpQuestions: [] } })
+    handle({ type: 'generating_query_reasoning', nodeId: '0-0', delta: 'Enough evidence.' })
+    const restored = restoreResearchHistoryGraph(createResearchHistoryGraph(nodes.value))
+    const node = restored.nodes.find((node) => node.id === '0-0')
+    assert.equal(node?.status, 'node_complete')
+    assert.equal(node?.generateQueriesReasoning, 'Enough evidence.')
+    assert.deepEqual(restored.searchResults['0-0']?.learnings, learnings)
+  })
+
+  it('keeps a reanchored task’s round through streaming and a history export', () => {
+    const { nodes, handle } = progressHarness()
+    handle({
+      type: 'generating_query',
+      nodeId: '0-0',
+      parentNodeId: '0',
+      result: { query: 'Acme' },
+      researchRound: 3,
+    })
+    const graph = researchHistoryGraphSchema.parse(
+      JSON.parse(JSON.stringify(createResearchHistoryGraph(nodes.value))),
+    )
+    const node = restoreResearchHistoryGraph(graph).nodes.find((node) => node.id === '0-0')
+    assert.ok(node)
+    assert.equal(resolveResearchRetryDepth(node), 3)
+    assert.equal(resolveResearchRetryDepth({ id: '0-0-0' }), 2)
   })
 })
 

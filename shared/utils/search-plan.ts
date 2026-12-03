@@ -30,6 +30,12 @@ export type SearchConstraints = z.infer<typeof searchConstraintsSchema>
 export type SearchPlan = z.infer<typeof searchPlanSchema>
 export type SearchLimitation = 'news' | 'time' | 'domains' | 'language'
 
+export class InvalidSearchDateRangeError extends Error {
+  constructor() {
+    super('Search start date must not be after end date')
+  }
+}
+
 /** Parent time windows and domain restrictions stay fixed during deeper searches and recovery. */
 export function resolveSearchPlan(plan: SearchPlan, inherited?: SearchConstraints): SearchPlan {
   const hasInheritedTime = inherited?.timeRange || inherited?.startDate || inherited?.endDate
@@ -46,7 +52,7 @@ export function resolveSearchPlan(plan: SearchPlan, inherited?: SearchConstraint
   }
   if (result.startDate || result.endDate) result.timeRange = undefined
   if (result.startDate && result.endDate && result.startDate > result.endDate) {
-    throw new Error('Search start date must not be after end date')
+    throw new InvalidSearchDateRangeError()
   }
   return result
 }

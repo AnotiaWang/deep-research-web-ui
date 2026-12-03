@@ -1,4 +1,4 @@
-import { isReadableUrl } from '~~/shared/utils/source-url'
+import { normalizeReadableUrl } from '~~/shared/utils/source-url'
 import pLimit from 'p-limit'
 import { normalizeConcurrencyLimit } from '~~/lib/core/rate-limit'
 import { abortable, throwIfAborted } from '~~/shared/utils/abort'
@@ -11,41 +11,54 @@ export type ReadSourceFunction = (
 
 export const sourceReadLimits = { perNode: 2, perRun: 6, concurrency: 2, timeoutMs: 20_000 }
 
+export function computeDynamicReadBudget(maxSearches: number): number {
+  return Math.max(sourceReadLimits.perRun, Math.min(16, maxSearches * 2))
+}
+
 /** A fresh runtime per research operation, shared by all recursive branches. */
 export function createSourceReader(
   readSource?: ReadSourceFunction,
   signal?: AbortSignal,
-  options?: { concurrency?: number },
+  options?: { concurrency?: number; maxReads?: number },
 ) {
   const pages = new Map<string, WebSearchResult>()
   const requests = new Map<string, Promise<WebSearchResult | undefined>>()
+  const requestedMaxReads = options?.maxReads ?? sourceReadLimits.perRun
+  const maxReads = Number.isFinite(requestedMaxReads)
+    ? Math.max(1, Math.floor(requestedMaxReads))
+    : sourceReadLimits.perRun
   const concurrency = Math.min(
     sourceReadLimits.concurrency,
     normalizeConcurrencyLimit(options?.concurrency, sourceReadLimits.concurrency),
   )
   const limit = pLimit(concurrency)
-  const key = (url: string) => {
-    const parsed = new URL(url)
-    parsed.hash = ''
-    return parsed.href
-  }
   return {
     available: !!readSource,
+    get maxReads() {
+      return maxReads
+    },
+    usedReads: () => requests.size,
+    remainingReads: () => maxReads - requests.size,
+    hasReadAttempt(url: string) {
+      const id = normalizeReadableUrl(url)
+      return id !== undefined && requests.has(id)
+    },
     remember(results: WebSearchResult[]) {
       for (const source of results) {
-        if (source.sourceType === 'page' && source.content.trim() && isReadableUrl(source.url))
-          pages.set(key(source.url), source)
+        if (source.sourceType !== 'page' || !source.content.trim()) continue
+        const id = normalizeReadableUrl(source.url)
+        if (id) pages.set(id, source)
       }
     },
     async read(source: Pick<WebSearchResult, 'url' | 'title'>) {
       throwIfAborted(signal)
-      if (!isReadableUrl(source.url)) return undefined
-      const id = key(source.url)
+      const id = normalizeReadableUrl(source.url)
+      if (!id) return undefined
       const cached = pages.get(id)
       if (cached) return { ...cached, url: source.url }
       if (!readSource) return undefined
       if (!requests.has(id)) {
-        if (requests.size >= sourceReadLimits.perRun) return undefined
+        if (requests.size >= maxReads) return undefined
         // Reserve synchronously, including failures, before any asynchronous work.
         requests.set(
           id,
@@ -70,7 +83,8 @@ export function createSourceReader(
                 finalUrl: result.finalUrl ?? result.url,
               }
               pages.set(id, page)
-              if (page.finalUrl && isReadableUrl(page.finalUrl)) pages.set(key(page.finalUrl), page)
+              const finalId = page.finalUrl && normalizeReadableUrl(page.finalUrl)
+              if (finalId) pages.set(finalId, page)
               return page
             } catch {
               throwIfAborted(signal)

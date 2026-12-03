@@ -2,6 +2,12 @@
   "language": "한국어",
   "modelThinking": "생각 중...",
   "modelThinkingComplete": "생각 완료",
+  "extractionReasoningPasses": {
+    "initial": "초기 추출",
+    "after_read": "출처를 읽은 후",
+    "repair": "검증 재시도",
+    "rewrite": "수정된 검색"
+  },
   "invalidStructuredOutput": "모델이 반환한 내용이 불완전하거나 유효하지 않아 파싱할 수 없습니다. 더 크거나 \"똑똑한\" 모델을 사용해 보세요.",
   "truncatedStructuredOutput": "모델이 출력 토큰 한도에 도달하여 응답을 완료하지 못했습니다. 추론 모델은 사고 과정도 이 한도에 포함됩니다. 설정에서 \"최대 출력 토큰\"을 늘리거나 비우거나, 제공자 측 한도를 늘려 주세요.",
   "index": {
@@ -345,6 +351,7 @@
     "reasons": {
       "verified": "사용 가능한 근거를 찾았습니다.",
       "no_results": "검색 서비스가 사용 가능한 내용을 반환하지 않았습니다. 검색어, 기간 또는 출처 범위를 조정하세요.",
+      "already_extracted": "이 연구에서 모든 검색 결과로부터 검증된 정보를 이미 추출했습니다.",
       "irrelevant": "모델이 검색 결과를 연구 목표 또는 요청한 기간과 관련이 없다고 판단했습니다.",
       "no_findings": "관련 가능성이 있는 출처를 찾았지만 질문에 답하는 결론을 추출하지 못했습니다.",
       "unmatched_sources": "추출한 결론을 반환된 관련 출처와 연결하지 못하여 보고서에서 제외했습니다.",

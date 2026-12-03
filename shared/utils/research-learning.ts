@@ -33,7 +33,12 @@ export function deduplicateLearnings(learnings: ResearchLearning[]): ResearchLea
   for (const learning of learnings) {
     const key = JSON.stringify([learning.url, learning.learning.trim().replace(/\s+/g, ' ')])
     const previous = unique.get(key)
-    unique.set(key, { ...previous, ...learning, evidence: learning.evidence ?? previous?.evidence })
+    const keepPageEvidence =
+      previous?.evidence?.sourceType === 'page' && learning.evidence?.sourceType !== 'page'
+    const evidence = keepPageEvidence
+      ? previous.evidence
+      : (learning.evidence ?? previous?.evidence)
+    unique.set(key, { ...previous, ...learning, evidence })
   }
   return [...unique.values()].map((learning) => {
     if (!learning.evidence) delete learning.evidence

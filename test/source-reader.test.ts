@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createSourceReader, sourceReadLimits } from '../lib/core/read-source.ts'
+import {
+  computeDynamicReadBudget,
+  createSourceReader,
+  sourceReadLimits,
+} from '../lib/core/read-source.ts'
 import { buildSourcePrompt, selectSourcePassages } from '../lib/core/source-context.ts'
 import { countTokens } from '../lib/ai/providers.ts'
 import { finalizeLearningsFromSearchResults } from '../shared/utils/search-learning.ts'
@@ -9,6 +13,61 @@ import { researchRequestSchema } from '../shared/utils/research-input.ts'
 const url = 'https://example.com/launch'
 
 describe('operation-scoped source reader', () => {
+  it('computes a read budget between the default allowance and the dynamic cap', () => {
+    assert.equal(computeDynamicReadBudget(0), sourceReadLimits.perRun)
+    assert.equal(computeDynamicReadBudget(3), sourceReadLimits.perRun)
+    assert.equal(computeDynamicReadBudget(4), 8)
+    assert.equal(computeDynamicReadBudget(7), 14)
+    assert.equal(computeDynamicReadBudget(8), 16)
+    assert.equal(computeDynamicReadBudget(20), 16)
+  })
+
+  it('normalizes the configured maxReads to a positive integer', () => {
+    assert.equal(createSourceReader().maxReads, sourceReadLimits.perRun)
+    assert.equal(createSourceReader(undefined, undefined, { maxReads: 9.9 }).maxReads, 9)
+    assert.equal(createSourceReader(undefined, undefined, { maxReads: 0 }).maxReads, 1)
+    assert.equal(createSourceReader(undefined, undefined, { maxReads: -4 }).maxReads, 1)
+    for (const maxReads of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(
+        createSourceReader(undefined, undefined, { maxReads }).maxReads,
+        sourceReadLimits.perRun,
+      )
+    }
+  })
+
+  it('tracks reserved reads immediately and keeps cached pages available at the limit', async () => {
+    const calls: string[] = []
+    const reader = createSourceReader(
+      async (requestedUrl) => {
+        calls.push(requestedUrl)
+        return { url: requestedUrl, content: 'Official page contents' }
+      },
+      undefined,
+      { maxReads: 2 },
+    )
+    assert.equal(reader.maxReads, 2)
+    assert.equal(reader.usedReads(), 0)
+    assert.equal(reader.remainingReads(), 2)
+
+    const first = reader.read({ url })
+    const duplicate = reader.read({ url: url + '#details' })
+    assert.equal(reader.usedReads(), 1)
+    assert.equal(reader.remainingReads(), 1)
+    const secondUrl = 'https://example.com/other'
+    const second = reader.read({ url: secondUrl })
+    assert.equal(reader.usedReads(), 2)
+    assert.equal(reader.remainingReads(), 0)
+    assert.equal(await reader.read({ url: 'https://example.com/over-budget' }), undefined)
+    await Promise.all([first, duplicate, second])
+
+    const cachedUrl = 'https://example.com/cached'
+    reader.remember([{ url: cachedUrl, content: 'Search supplied page', sourceType: 'page' }])
+    assert.equal((await reader.read({ url: cachedUrl }))?.content, 'Search supplied page')
+    assert.deepEqual(calls, [url, secondUrl])
+    assert.equal(reader.usedReads(), 2)
+    assert.equal(reader.remainingReads(), 0)
+  })
+
   it('deduplicates concurrent URLs, preserves citation identities and reuses search page bodies', async () => {
     let calls = 0
     const reader = createSourceReader(async () => {
@@ -56,6 +115,8 @@ describe('operation-scoped source reader', () => {
     )
     assert.ok(results.every((result) => !result))
     assert.equal(calls, sourceReadLimits.perRun)
+    assert.equal(reader.usedReads(), sourceReadLimits.perRun)
+    assert.equal(reader.remainingReads(), 0)
     assert.equal(peak, sourceReadLimits.concurrency)
     await reader.read({ url: `${url}/0` })
     assert.equal(calls, sourceReadLimits.perRun)
@@ -159,6 +220,35 @@ describe('source evidence context', () => {
         }),
       /context budget/,
     )
+  })
+
+  it('prioritizes goal terms in passage selection and forwards the goal through prompt building', () => {
+    const content =
+      `Launch overview: ${'timeline '.repeat(20)}\n` +
+      'Irrelevant boilerplate.\n'.repeat(100) +
+      `Warranty details: ${'coverage '.repeat(20)}\n`
+    const query = 'launch warranty'
+    const budget = 48
+    const general = selectSourcePassages(content, query, budget)
+    assert.match(general, /Launch overview/)
+    assert.doesNotMatch(general, /Warranty details/)
+
+    const focused = selectSourcePassages(content, query, budget, 'warranty')
+    assert.match(focused, /Warranty details/)
+    assert.doesNotMatch(focused, /Launch overview/)
+    assert.ok(countTokens(focused) <= budget)
+
+    const prompt = buildSourcePrompt({
+      contents: [content],
+      query,
+      focusQuery: 'warranty',
+      system: 'Extract evidence.',
+      contextSize: 224,
+      maxOutputTokens: 32,
+      render: ([text]) => `<source>${text}</source>`,
+    })
+    assert.match(prompt, /Warranty details/)
+    assert.doesNotMatch(prompt, /Launch overview/)
   })
 
   it('reserves output for reasoning and a tokenizer margin without capping the request', () => {

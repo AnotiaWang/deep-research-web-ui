@@ -6,6 +6,8 @@ import {
 } from '~~/shared/utils/search-plan'
 import { researchLearningSchema } from '~~/shared/utils/research-learning'
 import { searchFailureReasonSchema } from '~~/shared/utils/search-failure'
+import { researchInputLimits } from '~~/shared/utils/research-input'
+import { extractionReasoningPassKinds } from '~~/shared/types/research-session'
 import { z } from 'zod'
 import { createFlowEdge, createFlowNode } from '~/utils/research-graph'
 import { parentNodeId } from '~/utils/tree-node'
@@ -32,16 +34,29 @@ const researchHistorySearchResultSchema = z.object({
   score: z.number().optional(),
 })
 
+const extractionReasoningPassSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(extractionReasoningPassKinds),
+  content: z.string(),
+})
+
 export const researchHistoryGraphNodeSchema = z.object({
   id: z.string().min(1),
   label: z.string(),
   researchGoal: z.string().optional(),
+  researchRound: z
+    .number()
+    .int()
+    .min(researchInputLimits.depth.min)
+    .max(researchInputLimits.depth.max)
+    .optional(),
   searchPlan: searchPlanSchema.optional(),
   searchAssessment: searchAssessmentSchema.optional(),
   searchAttempt: z.number().int().min(1).max(2).optional(),
   searchLimitations: z.array(z.enum(['news', 'time', 'domains', 'language'])).optional(),
   generateQueriesReasoning: z.string().optional(),
   generateLearningsReasoning: z.string().optional(),
+  generateLearningsReasoningPasses: z.array(extractionReasoningPassSchema).optional(),
   searchResults: z.array(researchHistorySearchResultSchema).optional(),
   learnings: z.array(researchLearningSchema).optional(),
   status: researchHistoryNodeStatusSchema.optional(),
@@ -64,12 +79,14 @@ export function serializeResearchHistoryNode(node: {
   id: string
   label: string
   researchGoal?: string
+  researchRound?: number
   searchPlan?: SearchPlan
   searchAttempt?: number
   searchAssessment?: SearchAssessment
   searchLimitations?: SearchLimitation[]
   generateQueriesReasoning?: string
   generateLearningsReasoning?: string
+  generateLearningsReasoningPasses?: ResearchHistoryGraphNode['generateLearningsReasoningPasses']
   searchResults?: Array<{
     url: string
     title?: string
@@ -86,6 +103,7 @@ export function serializeResearchHistoryNode(node: {
     id: node.id,
     label: node.label,
     researchGoal: node.researchGoal,
+    ...(node.researchRound !== undefined && { researchRound: node.researchRound }),
     ...(node.searchPlan
       ? {
           searchPlan: {
@@ -101,6 +119,11 @@ export function serializeResearchHistoryNode(node: {
     ...(node.searchLimitations?.length ? { searchLimitations: [...node.searchLimitations] } : {}),
     generateQueriesReasoning: node.generateQueriesReasoning,
     generateLearningsReasoning: node.generateLearningsReasoning,
+    ...(node.generateLearningsReasoningPasses && {
+      generateLearningsReasoningPasses: node.generateLearningsReasoningPasses.map((pass) => ({
+        ...pass,
+      })),
+    }),
     // Persist only URL metadata for visited pages to keep localStorage small.
     searchResults: node.searchResults?.map(({ url, title, publishedAt, score }) => ({
       url,
@@ -157,6 +180,11 @@ export function collectSearchResultsFromHistoryNodes(nodes: ResearchHistoryGraph
 export function restoreResearchHistoryGraph(graph: ResearchHistoryGraph) {
   const nodes = graph.nodes.map((node) => ({
     ...node,
+    ...(node.generateLearningsReasoningPasses && {
+      generateLearningsReasoningPasses: node.generateLearningsReasoningPasses.map((pass) => ({
+        ...pass,
+      })),
+    }),
     // History stores URL metadata only; runtime WebSearchResult requires content.
     searchResults: node.searchResults?.map((item) => ({
       ...item,

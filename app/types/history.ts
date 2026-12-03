@@ -1,7 +1,11 @@
 import type { SearchAssessment } from '~~/shared/utils/search-assessment'
 import type { SearchPlan, SearchLimitation } from '~~/shared/utils/search-plan'
 import type { SearchFailureReason } from '~~/shared/utils/search-failure'
-import type { ResearchFeedbackResult, ResearchLearning } from '~~/shared/types/research-session'
+import type {
+  ExtractionReasoningPass,
+  ResearchFeedbackResult,
+  ResearchLearning,
+} from '~~/shared/types/research-session'
 
 export type ResearchHistoryNodeStatus =
   | 'generating_query'
@@ -20,12 +24,14 @@ export interface ResearchHistoryGraphNode {
   id: string
   label: string
   researchGoal?: string
+  researchRound?: number
   searchPlan?: SearchPlan
   searchAttempt?: number
   searchAssessment?: SearchAssessment
   searchLimitations?: SearchLimitation[]
   generateQueriesReasoning?: string
   generateLearningsReasoning?: string
+  generateLearningsReasoningPasses?: ExtractionReasoningPass[]
   searchResults?: Array<{ url: string; title?: string; publishedAt?: string; score?: number }>
   learnings?: ResearchLearning[]
   status?: ResearchHistoryNodeStatus

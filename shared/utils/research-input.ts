@@ -45,8 +45,7 @@ export function findResearchPreset(input: {
 }
 
 /**
- * Upper bound of planned search queries: each level spawns `ceil(breadth / 2)`
- * follow-up queries per node, mirroring `deepResearch` in lib/core/deep-research.ts.
+ * Upper bound for planned search tasks, based on the original tree's branching budget.
  */
 export function estimateMaxSearches(breadth: number, depth: number) {
   let width = breadth
@@ -62,8 +61,7 @@ export function estimateMaxSearches(breadth: number, depth: number) {
 
 /**
  * Ceilings for caller-supplied text. Every value here is later interpolated into a prompt that the
- * server pays for, and `query`/`originalQuery` are re-sent on each recursive branch, so an
- * unbounded string would be multiplied by the whole research tree.
+ * server pays for, and the research goal remains in the conversation across planning rounds.
  */
 export const researchRequestLimits = {
   query: 4_000,
@@ -120,7 +118,7 @@ export const researchRequestSchema = researchInputSchema
     searchLanguageCode: supportedLocale.optional(),
     searchConstraints: searchConstraintsSchema.optional(),
     sourceUrls: z.array(z.string().max(4096).refine(isReadableUrl)).max(2).optional(),
-    /** Root user goal preserved when retrying or recursing with a narrowed query */
+    /** Root user goal preserved when retrying with a narrowed query */
     originalQuery: boundedText(researchRequestLimits.originalQuery).optional(),
     learnings: z.array(researchLearningSchema).max(researchInputLimits.learnings).default([]),
     currentDepth: boundedInteger(
@@ -129,7 +127,7 @@ export const researchRequestSchema = researchInputSchema
     ).default(1),
     nodeId: z.string().max(researchRequestLimits.nodeId).default('0'),
     // Only `id`, `label`, `researchGoal` and `searchPlan` are read downstream; anything else was
-    // forwarded untouched from an untrusted body into the recursive search path.
+    // forwarded untouched from an untrusted body into the retry search path.
     retryNode: z
       .object({
         id: z.string().max(researchRequestLimits.nodeId),
