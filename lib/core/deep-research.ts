@@ -14,6 +14,7 @@ import {
 } from '~~/shared/utils/search-plan'
 import type { WebSearchFunction } from '~~/lib/core/web-search'
 import { normalizeGeneratedSearchQueries } from '~~/shared/utils/search-query'
+import { getSearchFailureReason, type SearchFailureReason } from '~~/shared/utils/search-failure'
 import { abortable, isAbortError, throwIfAborted } from '~~/shared/utils/abort'
 import { toClientErrorMessage } from '~~/shared/utils/redact'
 import {
@@ -70,7 +71,7 @@ export type ResearchStep =
       nodeId: string
     }
   | { type: 'no_evidence'; assessment: SearchAssessment; nodeId: string }
-  | { type: 'error'; message: string; nodeId: string }
+  | { type: 'error'; message: string; nodeId: string; searchFailureReason?: SearchFailureReason }
   | { type: 'complete'; learnings: ProcessedSearchResult['learnings'] }
 
 export async function deepResearch({
@@ -243,6 +244,7 @@ export async function deepResearch({
             }
           }
           let nodeLearnings: ResearchLearning[] = []
+          let searchingWeb = false
           try {
             let plan = resolveSearchPlan(searchPlanSchema.parse(searchQuery), searchConstraints)
             const nextBreadth = Math.ceil(breadth / 2)
@@ -292,7 +294,8 @@ export async function deepResearch({
                   plan = await planFallbackSearch()
                   continue
                 }
-              } else
+              } else {
+                searchingWeb = true
                 results = await abortable(
                   webSearchFunction(plan.query, {
                     ...plan,
@@ -305,6 +308,8 @@ export async function deepResearch({
                   }),
                   signal,
                 )
+                searchingWeb = false
+              }
               throwIfAborted(signal)
               progress({
                 type: 'search_complete',
@@ -480,11 +485,15 @@ export async function deepResearch({
                 nodeId: searchQuery.nodeId,
               })
             console.error(`Error in node ${searchQuery.nodeId} for query ${searchQuery.query}`, e)
+            const searchFailureReason = searchingWeb ? getSearchFailureReason(e) : undefined
             progress({
               type: 'error',
               // Forwarded to the browser by the SSE handler: upstream text may echo a credential.
-              message: toClientErrorMessage(e?.message ?? String(e)),
+              message: searchFailureReason
+                ? 'The search provider request failed.'
+                : toClientErrorMessage(e?.message ?? String(e)),
               nodeId: searchQuery.nodeId,
+              searchFailureReason,
             })
             return {
               learnings: nodeLearnings,

@@ -1,6 +1,7 @@
+import { z } from 'zod'
 import { generateFeedback } from '~~/lib/core/feedback'
 import type { ConfigAi } from '~~/shared/types/config'
-import { z } from 'zod'
+import { parseAiReasoningEffort, parseAiTemperature } from '~~/shared/utils/ai-model-settings'
 import { feedbackRequestSchema } from '~~/shared/utils/research-input'
 import { toClientErrorMessage } from '~~/shared/utils/redact'
 import { getServerProxyFetch, proxyEnvFromRuntimeConfig } from '~~/server/utils/proxy'
@@ -30,6 +31,8 @@ export default defineEventHandler(async (event) => {
     model: runtimeConfig.public.aiModel,
     contextSize: runtimeConfig.public.aiContextSize,
     maxOutputTokens: runtimeConfig.public.aiMaxOutputTokens || undefined,
+    reasoningEffort: parseAiReasoningEffort(runtimeConfig.public.aiReasoningEffort),
+    temperature: parseAiTemperature(runtimeConfig.public.aiTemperature),
     fetch: getServerProxyFetch(proxyEnvFromRuntimeConfig(runtimeConfig)),
   }
 

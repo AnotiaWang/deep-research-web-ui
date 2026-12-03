@@ -1,4 +1,5 @@
 import { version as projVersion } from './public/version.json'
+import { DEFAULT_AI_MODEL } from './shared/utils/ai-model-settings'
 
 function positiveInteger(value: string | undefined, fallback: number) {
   const parsed = Number.parseInt(value ?? '', 10)
@@ -15,10 +16,12 @@ export default defineNuxtConfig({
       serverMode: process.env.NUXT_PUBLIC_SERVER_MODE === 'true',
       // Server mode configuration - exposed to frontend
       aiProvider: process.env.NUXT_PUBLIC_AI_PROVIDER || 'openai-compatible',
-      aiModel: process.env.NUXT_PUBLIC_AI_MODEL || 'gpt-4o-mini',
+      aiModel: process.env.NUXT_PUBLIC_AI_MODEL || DEFAULT_AI_MODEL,
       aiContextSize: parseInt(process.env.NUXT_PUBLIC_AI_CONTEXT_SIZE || '256000'),
       // 0 = unset: the provider decides the output limit
       aiMaxOutputTokens: positiveInteger(process.env.NUXT_PUBLIC_AI_MAX_OUTPUT_TOKENS, 0),
+      aiReasoningEffort: process.env.NUXT_PUBLIC_AI_REASONING_EFFORT || '',
+      aiTemperature: process.env.NUXT_PUBLIC_AI_TEMPERATURE || '',
       webSearchProvider: process.env.NUXT_PUBLIC_WEB_SEARCH_PROVIDER || 'tavily',
       webSearchConcurrencyLimit: positiveInteger(
         process.env.NUXT_PUBLIC_WEB_SEARCH_CONCURRENCY_LIMIT,

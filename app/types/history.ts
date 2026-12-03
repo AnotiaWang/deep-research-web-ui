@@ -1,5 +1,6 @@
 import type { SearchAssessment } from '~~/shared/utils/search-assessment'
 import type { SearchPlan, SearchLimitation } from '~~/shared/utils/search-plan'
+import type { SearchFailureReason } from '~~/shared/utils/search-failure'
 import type { ResearchFeedbackResult, ResearchLearning } from '~~/shared/types/research-session'
 
 export type ResearchHistoryNodeStatus =
@@ -29,6 +30,7 @@ export interface ResearchHistoryGraphNode {
   learnings?: ResearchLearning[]
   status?: ResearchHistoryNodeStatus
   error?: string
+  searchFailureReason?: SearchFailureReason
 }
 
 export interface ResearchHistoryGraph {

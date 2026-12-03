@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { describe, it } from 'node:test'
+import { streamText } from 'ai'
 import { generateFeedback } from '../lib/core/feedback.ts'
-import { getAiProviderError, getApiBase, isAiApiKeyRequired } from '../shared/utils/ai-model.ts'
+import type { ConfigAi } from '../shared/types/config.ts'
+import {
+  getAiProviderError,
+  getApiBase,
+  getLanguageModel,
+  isAiApiKeyRequired,
+} from '../shared/utils/ai-model.ts'
+import { DEFAULT_AI_MODEL, parseAiTemperature } from '../shared/utils/ai-model-settings.ts'
 
 it('resolves Zod 3 inside legacy AI SDK packages and Zod 4 in current consumers', () => {
   const require = createRequire(import.meta.url)
@@ -172,4 +180,216 @@ describe('feedback streaming through AI SDK providers', () => {
       assert.deepEqual(events.at(-1), { type: 'object', value: { questions } })
     })
   }
+})
+
+describe('parseAiTemperature', () => {
+  it('accepts an explicit zero and finite nonnegative numeric settings', () => {
+    assert.equal(parseAiTemperature(0), 0)
+    assert.equal(parseAiTemperature('0'), 0)
+    assert.equal(parseAiTemperature(1.25), 1.25)
+    assert.equal(parseAiTemperature(' 0.35 '), 0.35)
+  })
+
+  it('treats empty or invalid settings as unset', () => {
+    for (const value of [undefined, null, '', ' ', 'invalid', true, -1, '-0.3', NaN, Infinity]) {
+      assert.equal(parseAiTemperature(value), undefined)
+    }
+  })
+})
+
+function mockCompletion(model: string) {
+  const chunk = { id: 'mock', created: 1, model }
+  const parts = [
+    { ...chunk, choices: [{ index: 0, delta: { content: 'result' }, finish_reason: null }] },
+    { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+  ]
+  return new Response(
+    `${parts.map((part) => `data: ${JSON.stringify(part)}\n\n`).join('')}data: [DONE]\n\n`,
+    {
+      headers: { 'Content-Type': 'text/event-stream' },
+    },
+  )
+}
+
+async function captureModelRequests(
+  config: ConfigAi,
+  options?: { retry?: boolean; cap?: number; topP?: number },
+) {
+  const requests: Record<string, unknown>[] = []
+  const apiKey = config.apiKey ?? (isAiApiKeyRequired(config.provider) ? 'test-key' : undefined)
+  const result = streamText({
+    model: getLanguageModel({
+      ...config,
+      apiKey,
+      fetch: async (_input, init) => {
+        assert.equal(
+          new Headers(init?.headers).get('authorization'),
+          apiKey ? `Bearer ${apiKey}` : null,
+        )
+        requests.push(JSON.parse(String(init?.body)))
+        if (options?.retry && requests.length === 1) {
+          return Response.json(
+            { error: { message: 'Rate limited', type: 'rate_limit_error', code: 429 } },
+            { status: 429, headers: { 'Retry-After': '0' } },
+          )
+        }
+        return mockCompletion(config.model)
+      },
+    }),
+    system: 'You are a research assistant.',
+    prompt: 'Test',
+    maxTokens: options?.cap,
+    topP: options?.topP,
+  })
+  let text = ''
+  for await (const part of result.fullStream) {
+    if (part.type === 'error') throw part.error
+    if (part.type === 'text-delta') text += part.textDelta
+  }
+  assert.equal(text, 'result')
+  return requests
+}
+
+describe('model request settings', () => {
+  const cases = [
+    {
+      config: { provider: 'openai-compatible', model: DEFAULT_AI_MODEL, reasoningEffort: 'max' },
+      expected: { reasoning_effort: 'max', max_completion_tokens: 4_096 },
+    },
+    {
+      config: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoningEffort: 'none' },
+      expected: { reasoning: { effort: 'none' }, max_tokens: 4_096 },
+    },
+    {
+      config: { provider: 'requesty', model: 'openai/gpt-6-luna', reasoningEffort: 'max' },
+      expected: { reasoning_effort: 'max', max_completion_tokens: 4_096 },
+    },
+    {
+      config: { provider: '302-ai', model: 'gpt-6-luna', reasoningEffort: 'low' },
+      expected: { reasoning_effort: 'low', max_tokens: 4_096 },
+    },
+    {
+      config: { provider: 'litellm', model: 'gpt-6-luna', reasoningEffort: 'high' },
+      expected: { reasoning_effort: 'high', max_completion_tokens: 4_096 },
+    },
+    {
+      config: { provider: 'ollama', model: 'gpt-oss:20b', reasoningEffort: 'medium' },
+      expected: { reasoning_effort: 'medium', max_tokens: 4_096 },
+    },
+    {
+      config: { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' },
+      expected: { thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 4_096 },
+    },
+    {
+      config: {
+        provider: 'siliconflow',
+        model: 'deepseek-ai/DeepSeek-V4-Flash',
+        reasoningEffort: 'max',
+      },
+      expected: {
+        enable_thinking: true,
+        reasoning_effort: 'max',
+        max_tokens: 4_096,
+      },
+    },
+  ] as const satisfies readonly { config: ConfigAi; expected: Record<string, unknown> }[]
+
+  for (const { config, expected } of cases) {
+    it(`streams with the documented request shape for ${config.provider}`, async () => {
+      const [request] = await captureModelRequests(config, { cap: 4_096 })
+      const { model, messages, stream, ...options } = request!
+      assert.equal(model, config.model)
+      assert.equal(stream, true)
+      assert.ok(Array.isArray(messages) && messages.length === 2)
+      assert.deepEqual(options, expected)
+    })
+  }
+
+  it('uses the GPT-6 Luna provider defaults when no effort or output cap is configured', async () => {
+    const [request] = await captureModelRequests({
+      provider: 'openai-compatible',
+      model: DEFAULT_AI_MODEL,
+    })
+    const { model, messages, stream, ...options } = request!
+    assert.deepEqual(options, {})
+  })
+
+  it('omits unset temperature on an existing model while preserving its token limit', async () => {
+    const [request] = await captureModelRequests(
+      {
+        provider: 'openai-compatible',
+        model: 'gpt-4o-mini',
+        reasoningEffort: 'high',
+      },
+      { cap: 4_096 },
+    )
+    const { model, messages, stream, ...options } = request!
+    assert.deepEqual(options, { max_tokens: 4_096 })
+  })
+
+  it('passes explicit zero temperature on an existing model', async () => {
+    const [request] = await captureModelRequests({
+      provider: 'openai-compatible',
+      model: 'gpt-4o-mini',
+      temperature: 0,
+    })
+    assert.equal(request?.temperature, 0)
+  })
+
+  it('passes a fractional temperature on an OpenRouter model', async () => {
+    const [request] = await captureModelRequests({
+      provider: 'openrouter',
+      model: 'openai/gpt-4o-mini',
+      temperature: 0.35,
+    })
+    assert.equal(request?.temperature, 0.35)
+  })
+
+  it('preserves explicitly supplied SDK top-p when app temperature is unset', async () => {
+    const [request] = await captureModelRequests(
+      { provider: 'openai-compatible', model: DEFAULT_AI_MODEL },
+      { topP: 0.9 },
+    )
+    assert.equal(request?.temperature, undefined)
+    assert.equal(request?.top_p, 0.9)
+  })
+
+  it('preserves the OpenAI adapter sampling restrictions for GPT-5', async () => {
+    const [request] = await captureModelRequests(
+      { provider: 'openai-compatible', model: 'gpt-5-mini', temperature: 0.35 },
+      { topP: 0.9 },
+    )
+    assert.equal(request?.temperature, undefined)
+    assert.equal(request?.top_p, undefined)
+  })
+
+  it('omits unset temperature on a gateway model alias and disables reasoning', async () => {
+    const [request] = await captureModelRequests({
+      provider: 'litellm',
+      model: 'research-model',
+      apiKey: 'proxy-key',
+      reasoningEffort: 'none',
+    })
+    const { model, messages, stream, ...options } = request!
+    assert.deepEqual(options, { reasoning_effort: 'none' })
+  })
+
+  it('uses the native DeepSeek thinking switch to disable reasoning', async () => {
+    const [request] = await captureModelRequests({
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro',
+      reasoningEffort: 'none',
+    })
+    assert.deepEqual(request?.thinking, { type: 'disabled' })
+    assert.equal(request?.reasoning_effort, undefined)
+  })
+
+  it('retries a pre-stream 429 through the normal model entry point', async () => {
+    const requests = await captureModelRequests(
+      { provider: 'openai-compatible', model: DEFAULT_AI_MODEL },
+      { retry: true },
+    )
+    assert.equal(requests.length, 2)
+    assert.deepEqual(requests[0], requests[1])
+  })
 })

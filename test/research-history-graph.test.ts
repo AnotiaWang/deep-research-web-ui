@@ -69,6 +69,21 @@ describe('research history graph', () => {
     assert.equal(restored.selectedNodeId, '0-0')
     assert.deepEqual(restored.searchResults['0-0']?.learnings, sampleNodes[1]!.learnings)
     assert.equal(restored.nodes[2]?.error, 'search failed')
+    assert.equal(restored.nodes[2]?.searchFailureReason, undefined)
+  })
+
+  it('restores the search failure reason in history and flow node data', () => {
+    const graph = createResearchHistoryGraph([
+      {
+        ...sampleNodes[2]!,
+        searchFailureReason: 'rate_limit',
+      },
+    ])
+    const restored = restoreResearchHistoryGraph(
+      researchHistoryGraphSchema.parse(JSON.parse(JSON.stringify(graph))),
+    )
+    assert.equal(restored.nodes[0]?.searchFailureReason, 'rate_limit')
+    assert.equal(restored.flowNodes[0]?.data.searchFailureReason, 'rate_limit')
   })
 
   it('drops invalid selectedNodeId and rebuilds searchResults from learnings', () => {

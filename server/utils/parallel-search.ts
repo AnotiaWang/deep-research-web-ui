@@ -168,9 +168,10 @@ export function createParallelWebSearch(config: { fetch?: typeof fetch } = {}): 
         await closeConnection(current)
       }
       if (error instanceof StreamableHTTPError && error.code) {
-        throw new Error(`Parallel Search MCP HTTP ${error.code}: ${error.message}`, {
-          cause: error,
-        })
+        throw Object.assign(
+          new Error(`Parallel Search MCP HTTP ${error.code}: ${error.message}`, { cause: error }),
+          { status: error.code },
+        )
       }
       throw error
     }

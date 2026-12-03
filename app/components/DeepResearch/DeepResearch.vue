@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import type { SearchAssessment } from '~~/shared/utils/search-assessment'
   import type { SearchPlan, SearchLimitation } from '~~/shared/utils/search-plan'
+  import type { SearchFailureReason } from '~~/shared/utils/search-failure'
   import { deepResearch, type ResearchStep } from '~~/lib/core/deep-research'
   import type {
     PartialProcessedSearchResult,
@@ -49,6 +50,7 @@
     learnings?: ProcessedSearchResult['learnings']
     status?: DeepResearchNodeStatus
     error?: string
+    searchFailureReason?: SearchFailureReason
   }
 
   export interface StartResearchOptions {
@@ -102,15 +104,16 @@
     if (step.type !== 'complete') {
       nodeId = step.nodeId
       node = nodes.value.find((n) => n.id === nodeId)
-      if (node && node.status !== step.type) {
+      if (node && (node.status !== step.type || step.type === 'error')) {
         // FIXME: currently `node_complete` is always triggered last,
         // so error is possibly overridden
-        if (node.status === 'error') {
+        if (node.status === 'error' && step.type !== 'error') {
           return
         }
         node.status = step.type
         flowRef.value?.updateNode(nodeId, {
           status: step.type,
+          searchFailureReason: step.type === 'error' ? step.searchFailureReason : undefined,
         })
       }
     }
@@ -222,12 +225,15 @@
           // Discard extraction drafts, but keep findings from a completed search.
           node.learnings = searchResults.value[nodeId]?.learnings ?? []
           node.error = step.message
+          node.searchFailureReason = step.searchFailureReason
         }
         toast.add({
           title: t('webBrowsing.nodeFailedToast', {
             label: node?.label ?? nodeId,
           }),
-          description: step.message,
+          description: step.searchFailureReason
+            ? t(`webBrowsing.searchFailures.${step.searchFailureReason}.title`)
+            : step.message,
           color: 'error',
           duration: 8000,
         })
@@ -332,7 +338,12 @@
       await researchFunction({
         query,
         originalQuery,
-        retryNode,
+        retryNode: retryNode && {
+          id: retryNode.id,
+          label: retryNode.label,
+          researchGoal: retryNode.researchGoal,
+          searchPlan: retryNode.searchPlan,
+        },
         currentDepth,
         breadth,
         aiConfig: config.ai,
@@ -385,6 +396,8 @@
       nodeCurrentData = { ...node }
       node.status = undefined
       node.error = undefined
+      node.searchFailureReason = undefined
+      flowRef.value?.updateNode(nodeId, { status: undefined, searchFailureReason: undefined })
       node.searchAssessment = undefined
       node.searchResults = undefined
       node.learnings = undefined

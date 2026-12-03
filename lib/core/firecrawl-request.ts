@@ -38,7 +38,8 @@ export async function requestFirecrawl<T>(
       .catch((error: unknown) => {
         throwIfAborted(signal)
         // Axios errors carry the original request configuration, including the API key.
-        throw new Error(axios.isAxiosError(error) ? error.message : 'Firecrawl request failed')
+        if (!axios.isAxiosError(error)) throw new Error('Firecrawl request failed')
+        throw Object.assign(new Error(error.message), { code: error.code })
       })
     const { status, data, headers } = response
     if (status === 200 && data?.success) return data.data

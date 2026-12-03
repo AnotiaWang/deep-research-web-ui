@@ -15,6 +15,7 @@ import {
 import pLimit from 'p-limit'
 import { z } from 'zod'
 import type { ConfigAi, ConfigWebSearchProvider } from '~~/shared/types/config'
+import { parseAiReasoningEffort, parseAiTemperature } from '~~/shared/utils/ai-model-settings'
 import type { RuntimeConfig } from 'nuxt/schema'
 import { researchRequestSchema } from '~~/shared/utils/research-input'
 import { toClientErrorMessage } from '~~/shared/utils/redact'
@@ -62,6 +63,8 @@ export default defineEventHandler(async (event) => {
     model: runtimeConfig.public.aiModel,
     contextSize: runtimeConfig.public.aiContextSize,
     maxOutputTokens: runtimeConfig.public.aiMaxOutputTokens || undefined,
+    reasoningEffort: parseAiReasoningEffort(runtimeConfig.public.aiReasoningEffort),
+    temperature: parseAiTemperature(runtimeConfig.public.aiTemperature),
     fetch: getServerProxyFetch(proxyEnvFromRuntimeConfig(runtimeConfig)),
   }
 

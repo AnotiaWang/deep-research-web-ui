@@ -65,7 +65,7 @@ docker run -p 3000:3000 \
   -e NUXT_AI_API_KEY=你的AI-API密钥 \
   -e NUXT_WEB_SEARCH_API_KEY=你的搜索API密钥 \
   -e NUXT_PUBLIC_AI_PROVIDER=openai-compatible \
-  -e NUXT_PUBLIC_AI_MODEL=gpt-4o-mini \
+  -e NUXT_PUBLIC_AI_MODEL=gpt-6-luna \
   -e NUXT_PUBLIC_WEB_SEARCH_PROVIDER=tavily \
   anotia/deep-research-web:latest
 ```
@@ -124,9 +124,11 @@ docker run -p 3000:3000 --name deep-research-web -d deep-research-web
 | 变量名 | 说明 | 默认值 |
 |--------|------|--------|
 | `NUXT_PUBLIC_AI_PROVIDER` | AI 服务商类型 | `openai-compatible` |
-| `NUXT_PUBLIC_AI_MODEL` | AI 模型名称 | `gpt-4o-mini` |
+| `NUXT_PUBLIC_AI_MODEL` | AI 模型名称 | `gpt-6-luna` |
+| `NUXT_PUBLIC_AI_REASONING_EFFORT` | 可选的推理强度，留空使用所选模型的默认值 | - |
+| `NUXT_PUBLIC_AI_TEMPERATURE` | 可选的采样温度，填写非负有限数值。留空使用服务商默认值 | - |
 | `NUXT_PUBLIC_AI_CONTEXT_SIZE` | 上下文大小 | `256000` |
-| `NUXT_PUBLIC_AI_MAX_OUTPUT_TOKENS` | 单次最大输出 token 数（含思考内容），留空由服务商决定 | - |
+| `NUXT_PUBLIC_AI_MAX_OUTPUT_TOKENS` | 单次最大输出 token 数，是否计算推理 token 由服务商决定。留空使用服务商默认值 | - |
 | `NUXT_PUBLIC_WEB_SEARCH_PROVIDER` | 搜索服务商 | `tavily` |
 | `NUXT_PUBLIC_WEB_SEARCH_CONCURRENCY_LIMIT` | 最大并发数 | `2` |
 | `NUXT_PUBLIC_WEB_SEARCH_SEARCH_LANGUAGE` | 搜索语言 | `en` |
@@ -156,7 +158,28 @@ docker run -p 3000:3000 --name deep-research-web -d deep-research-web
 - Keenable（`keenable`）从 `NUXT_WEB_SEARCH_API_KEY` 读取密钥（可选，支持逗号分隔多密钥轮询）。未设置密钥时使用公共端点，每个 IP 每小时 1,000 次、每秒 10 次请求（[速率限制](https://docs.keenable.ai/rate-limits)）；在 https://docs.keenable.ai/api-keys 获取密钥可取消每小时上限。搜索会发送查询内容，页面读取会发送来源 URL；免密钥请求会记录查询或 URL、IP 地址和 User-Agent（[说明](https://docs.keenable.ai/authentication#try-it-without-a-key)）。时间范围、明确日期和单个域名会原生生效；新闻意图、多个域名和语言会作为限制提示。客户端模式和服务端模式均可使用，也可替代 Google PSE：Google 已表示现有 Custom Search JSON API 用户需在 2027 年 1 月 1 日前迁移（[说明](https://developers.google.com/custom-search/v1/overview)）。
 - Ollama 默认 API Base 为 `http://localhost:11434/v1`。如果应用运行在 Docker 容器内，`localhost` 指向容器自身；若 Ollama 运行在宿主机或其他容器中，请将 `NUXT_AI_API_BASE` 设置为容器可访问的宿主机地址或 Docker 网络地址。
 - LiteLLM 默认 API Base 为 `http://localhost:4000/v1`。当代理未启用认证时，API 密钥可以留空；如果代理无法通过默认本地地址访问，请设置 `NUXT_AI_API_BASE`。
-- Requesty 默认 API Base 为 `https://router.requesty.ai/v1`，模型 ID 使用 `provider/model` 格式，例如 `openai/gpt-4o`。
+- Requesty 默认 API Base 为 `https://router.requesty.ai/v1`，模型 ID 使用 `provider/model` 格式，例如 `openai/gpt-6-luna`。
+
+#### 模型推理强度与采样
+
+新建客户端配置时，默认模型为 `gpt-6-luna`。服务端未指定模型时也使用此默认值。已保存的模型选择和服务端显式配置优先。使用其他服务商时，请填写对应的模型 ID。
+
+推理强度可在客户端设置或服务端环境变量中配置。应用只在所选服务商和模型提供相应选项时发送显式强度。网关别名所支持的强度取决于实际部署的路由和上游模型。
+
+采样温度为可选项。将客户端的「采样温度」留空，或在服务端不设置或留空 `NUXT_PUBLIC_AI_TEMPERATURE`，应用就会省略 `temperature`，使用服务商的默认值。如果模型支持，可明确填入 `0` 来沿用旧版 SDK 的默认行为。显式设置的值能否生效取决于服务商和模型。应用将 `top_p` 交由服务商决定。
+
+在原生 DeepSeek API 中，`deepseek-flash` 对应 DeepSeek V4.1 Flash。Flash 和 V4 Pro 在思考模式下均忽略 `temperature`。Flash 的 `top_p` 仅在开启思考时生效，V4 Pro 的 `top_p` 仅在关闭思考时生效。 [DeepSeek 模型](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [DeepSeek 思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)
+
+| AI 服务商 | 推理强度与输出上限 |
+|---|---|
+| OpenAI compatible | 使用 `reasoning_effort`，已识别的 GPT-6 模型使用 `max_completion_tokens`。Luna 支持 `none`、`low`、`medium`、`high`、`xhigh`、`max`。GPT-6 Astra、GPT-6.2 Astra、GPT-6.1 Sol 和 GPT-6.2 Sol 要求启用推理。自定义端点和别名以其实际接口为准。 [OpenAI 模型指南](https://developers.openai.com/api/docs/guides/reasoning) |
+| OpenRouter | 具备推理能力的模型使用 `reasoning.effort`，输出上限使用 `max_tokens`。可用强度见模型元数据。 [OpenRouter 推理文档](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) |
+| Requesty | 使用 `reasoning_effort`，输出上限沿用 SDK 的格式。Requesty 转发模型支持的强度，例如 `openai/gpt-6-luna` 的 `max`，并可能将其他值映射为接近的强度。 [Requesty 推理文档](https://docs.requesty.ai/features/reasoning) |
+| 302.AI | `gpt-6-luna` 提供 `low`、`medium`，o3、o3-mini 和 o4-mini 提供 `low`、`medium`、`high`。网关 Chat Completions 文档列出的输出上限字段为 `max_tokens`。 [Luna](https://302.ai/product/detail/openai-gpt-6-luna) · [Chat 接口](https://302ai-en.apifox.cn/api-207705102) · [o4 示例](https://302ai.apifox.cn/285584960e0) |
+| DeepSeek | DeepSeek Flash 和 V4 Pro 使用 `thinking` 和 `reasoning_effort`，支持 `low`、`high`、`max`。选择 `none` 会通过 `thinking` 关闭推理。 [DeepSeek 思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/) |
+| SiliconFlow | `Pro/deepseek-ai/DeepSeek-V4`、`deepseek-ai/DeepSeek-V4-Flash`、`Pro/zai-org/GLM-5.2` 提供 `high`、`max`。`max_tokens` 只计算可见输出。 [SiliconFlow Chat 接口](https://docs.siliconflow.cn/docs/api/chat-completions-post) |
+| Ollama | 兼容的 `/v1` 版本使用 `reasoning_effort` 和 `max_tokens`。GPT-OSS 提供 `low`、`medium`、`high`。其他模型可能将强度解析为开关，也可能使用模型默认值。 [Ollama 兼容接口](https://docs.ollama.com/api/openai-compatibility) |
+| LiteLLM | 使用 `reasoning_effort`，已识别的 GPT-6 模型使用 `max_completion_tokens`。LiteLLM 从 v1.101.0 起支持 Luna。自定义别名以网关部署和上游模型为准。 [LiteLLM GPT-6 文档](https://docs.litellm.ai/blog/gpt_6_sol_luna) |
 
 #### Parallel Search MCP（仅服务端模式）
 

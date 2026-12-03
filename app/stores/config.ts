@@ -1,5 +1,10 @@
 import { skipHydrate } from 'pinia'
 import { DEFAULT_AI_CONTEXT_SIZE, getApiBase, isAiApiKeyRequired } from '~~/shared/utils/ai-model'
+import {
+  DEFAULT_AI_MODEL,
+  parseAiReasoningEffort,
+  parseAiTemperature,
+} from '~~/shared/utils/ai-model-settings'
 import { resolveWebSearchApiBase } from '~~/lib/core/web-search'
 import type { Config } from '~~/shared/types/config'
 
@@ -32,6 +37,8 @@ export const useConfigStore = defineStore('config', () => {
     aiModel: runtimeConfig.public.aiModel,
     aiContextSize: runtimeConfig.public.aiContextSize,
     aiMaxOutputTokens: runtimeConfig.public.aiMaxOutputTokens,
+    aiReasoningEffort: runtimeConfig.public.aiReasoningEffort,
+    aiTemperature: runtimeConfig.public.aiTemperature,
     webSearchProvider: runtimeConfig.public.webSearchProvider,
     webSearchConcurrencyLimit: runtimeConfig.public.webSearchConcurrencyLimit,
     webSearchSearchLanguage: runtimeConfig.public.webSearchSearchLanguage,
@@ -43,7 +50,7 @@ export const useConfigStore = defineStore('config', () => {
   const localConfig = useLocalStorage<Config>('deep-research-config', {
     ai: {
       provider: 'openai-compatible',
-      model: '',
+      model: DEFAULT_AI_MODEL,
       contextSize: DEFAULT_AI_CONTEXT_SIZE,
     },
     webSearch: {
@@ -67,6 +74,8 @@ export const useConfigStore = defineStore('config', () => {
           model: serverConfig.value.aiModel,
           contextSize: serverConfig.value.aiContextSize,
           maxOutputTokens: serverConfig.value.aiMaxOutputTokens || undefined,
+          reasoningEffort: parseAiReasoningEffort(serverConfig.value.aiReasoningEffort),
+          temperature: parseAiTemperature(serverConfig.value.aiTemperature),
           apiKey: '******',
           apiBase: undefined,
         },

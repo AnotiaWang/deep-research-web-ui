@@ -25,8 +25,16 @@
     <UAlert
       v-if="node.error"
       class="my-2"
-      :title="$t('webBrowsing.nodeFailed')"
-      :description="node.error"
+      :title="
+        node.searchFailureReason
+          ? $t(`webBrowsing.searchFailures.${node.searchFailureReason}.title`)
+          : $t('webBrowsing.nodeFailed')
+      "
+      :description="
+        node.searchFailureReason
+          ? $t(`webBrowsing.searchFailures.${node.searchFailureReason}.description`)
+          : node.error
+      "
       color="error"
       variant="soft"
       :actions="

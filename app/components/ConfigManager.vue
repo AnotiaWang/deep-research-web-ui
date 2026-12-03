@@ -1,5 +1,11 @@
 <script setup lang="ts">
   import { isAiApiKeyRequired } from '~~/shared/utils/ai-model'
+  import {
+    DEFAULT_AI_MODEL,
+    getAiModelSettings,
+    parseAiReasoningEffort,
+    parseAiTemperature,
+  } from '~~/shared/utils/ai-model-settings'
 
   interface OpenAICompatibleModel {
     id: string
@@ -163,6 +169,37 @@
     aiProviderOptions.value.find((o) => o.value === config.value.ai.provider),
   )
   const aiApiKeyRequired = computed(() => isAiApiKeyRequired(config.value.ai.provider))
+  const selectedAiModel = computed({
+    get: () => config.value.ai.model,
+    set: (value) => {
+      if (config.value.ai.model !== value) {
+        config.value.ai.reasoningEffort = undefined
+        config.value.ai.temperature = undefined
+      }
+      config.value.ai.model = value
+    },
+  })
+  const aiTemperature = computed({
+    get: () => config.value.ai.temperature,
+    set: (value) => {
+      config.value.ai.temperature = parseAiTemperature(value)
+    },
+  })
+  const aiModelSettings = computed(() => getAiModelSettings(config.value.ai))
+  const reasoningEffortOptions = computed(() =>
+    ['default', ...aiModelSettings.value.efforts].map((value) => ({
+      label: t(`settings.ai.reasoningEfforts.${value}`),
+      value,
+    })),
+  )
+  const reasoningEffort = computed({
+    get: () =>
+      aiModelSettings.value.efforts.find((value) => value === config.value.ai.reasoningEffort) ??
+      'default',
+    set: (value) => {
+      config.value.ai.reasoningEffort = parseAiReasoningEffort(value)
+    },
+  })
   const selectedWebSearchProvider = computed(() =>
     webSearchProviderOptions.value.find((o) => o.value === config.value.webSearch.provider),
   )
@@ -173,10 +210,9 @@
 
     try {
       loadingAiModels.value = true
+      const apiKey = config.value.ai.apiKey
       const result = await $fetch<OpenAICompatibleModelsResponse>(`${aiApiBase.value}/models`, {
-        headers: {
-          Authorization: `Bearer ${config.value.ai.apiKey}`,
-        },
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
       })
       console.log(`Found ${result.data.length} AI models for provider ${config.value.ai.provider}`)
       aiModelOptions.value = result.data.map((m) => m.id)
@@ -199,7 +235,7 @@
 
   function createAndSelectAiModel(model: string) {
     aiModelOptions.value.push(model)
-    config.value.ai.model = model
+    selectedAiModel.value = model
   }
 
   // Automatically fetch AI models list
@@ -223,9 +259,12 @@
       if (isServerMode.value) return
       config.value.ai.apiKey = ''
       config.value.ai.apiBase = ''
-      config.value.ai.model = ''
+      config.value.ai.model =
+        config.value.ai.provider === 'openai-compatible' ? DEFAULT_AI_MODEL : ''
       config.value.ai.contextSize = undefined
       config.value.ai.maxOutputTokens = undefined
+      config.value.ai.reasoningEffort = undefined
+      config.value.ai.temperature = undefined
       aiModelOptions.value = []
       isLoadAiModelsFailed.value = false
     },
@@ -315,7 +354,7 @@
               <UFormField :label="$t('settings.ai.model')" required>
                 <UInputMenu
                   v-if="aiModelOptions.length && !isLoadAiModelsFailed && !isServerMode"
-                  v-model="config.ai.model"
+                  v-model="selectedAiModel"
                   class="w-full"
                   :items="aiModelOptions"
                   :placeholder="$t('settings.ai.model')"
@@ -326,9 +365,34 @@
                 />
                 <UInput
                   v-else
-                  v-model="config.ai.model"
+                  v-model="selectedAiModel"
                   class="w-full"
                   :placeholder="$t('settings.ai.model')"
+                  :disabled="isServerMode"
+                />
+              </UFormField>
+              <UFormField
+                v-if="config.ai.model && aiModelSettings.efforts.length"
+                :label="$t('settings.ai.reasoningEffort')"
+                :help="$t('settings.ai.reasoningEffortHelp')"
+              >
+                <USelect
+                  v-model="reasoningEffort"
+                  class="w-full"
+                  :items="reasoningEffortOptions"
+                  :disabled="isServerMode"
+                />
+              </UFormField>
+              <UFormField
+                :label="$t('settings.ai.temperature')"
+                :help="$t('settings.ai.temperatureHelp')"
+              >
+                <UInput
+                  v-model="aiTemperature"
+                  class="w-26"
+                  type="number"
+                  :min="0"
+                  step="any"
                   :disabled="isServerMode"
                 />
               </UFormField>
