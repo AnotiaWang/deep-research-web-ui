@@ -220,7 +220,7 @@ export function createServerWebSearch(runtimeConfig: RuntimeConfig): WebSearchFu
       apiBase: runtimeConfig.webSearchApiBase,
     })
   } else if (provider === 'keenable') {
-    readSource = !runtimeConfig.webSearchApiKey?.trim()
+    rawReadSource = !runtimeConfig.webSearchApiKey?.trim()
       ? createReadSource({ provider, fetch: proxyFetch })
       : (url, options) =>
           getApiKeyPool('keenable', runtimeConfig.webSearchApiKey).withKey(
