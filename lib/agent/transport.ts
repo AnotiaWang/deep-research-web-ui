@@ -308,14 +308,15 @@ export function buildCoreMessagesFromThread(
       ? { messages: [assistant, makeResults(false)], compact: () => makeResults(true) }
       : { messages: [assistant] }
   })
-  const toolGroups = groups.filter((group) => group.compact)
-  let total = groups.reduce((sum, group) => sum + historyCost(group.messages), 0)
+  const costs = groups.map((group) => ({ group, initialCost: historyCost(group.messages) }))
+  const toolGroups = costs.filter(({ group }) => group.compact)
+  let total = costs.reduce((sum, { initialCost }) => sum + initialCost, 0)
   const limit =
     options.maxHistoryTokens ??
     Math.floor(promptTokenBudget({ system: options.dynamicContext }) * 0.65)
-  for (const group of toolGroups.slice(0, -2)) {
+  for (const { group, initialCost } of toolGroups.slice(0, -2)) {
     if (total <= limit) break
-    total -= historyCost(group.messages)
+    total -= initialCost
     group.messages[1] = group.compact!()
     total += historyCost(group.messages)
   }

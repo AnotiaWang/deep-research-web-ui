@@ -52,18 +52,20 @@
   const runningStatuses = new Set(['searching', 'reading', 'extracting'])
   const positions = useWorkspaceGraphPositions(() => props.graph)
   const nodesById = computed(() => new Map(props.graph.nodes.map((node) => [node.id, node])))
-  const flowNodes = computed<GraphFlowNode[]>(() =>
-    props.graph.nodes.map((node) => ({
+  const flowNodes = computed<GraphFlowNode[]>((previous) => {
+    if (!props.active) return previous ?? []
+    return props.graph.nodes.map((node) => ({
       id: node.id,
       type: 'search',
       data: node,
       position: positions.value.get(node.id)!,
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
-    })),
-  )
-  const flowEdges = computed<Edge[]>(() =>
-    props.graph.edges.flatMap(({ id, source, target }) => {
+    }))
+  })
+  const flowEdges = computed<Edge[]>((previous) => {
+    if (!props.active) return previous ?? []
+    return props.graph.edges.flatMap(({ id, source, target }) => {
       const targetNode = nodesById.value.get(target)
       if (!nodesById.value.has(source) || !targetNode) return []
       return [
@@ -75,8 +77,8 @@
           style: { stroke: 'var(--ws-graph-edge)', strokeWidth: '1.25px' },
         },
       ]
-    }),
-  )
+    })
+  })
 
   async function focusNode(nodeId: string) {
     pendingFocus = nodeId
@@ -144,7 +146,7 @@
   <div class="ws-flow relative flex h-full min-h-0 w-full flex-col">
     <ClientOnly>
       <VueFlow
-        v-if="graph.nodes.length"
+        v-if="flowNodes.length"
         :id="flowId"
         class="min-h-0 flex-1"
         :nodes="flowNodes"
@@ -225,7 +227,7 @@
       </VueFlow>
     </ClientOnly>
     <div
-      v-if="!graph.nodes.length"
+      v-if="!flowNodes.length"
       class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 text-center text-xs text-[var(--ws-ink-muted)]"
     >
       <UIcon name="i-lucide-git-branch" class="size-4" />

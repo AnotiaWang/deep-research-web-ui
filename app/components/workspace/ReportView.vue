@@ -12,8 +12,9 @@
   import {
     appendReportSources,
     getCitationIndex,
+    learningsSignature,
     renderSafeMarkdown,
-    splitMarkdownBlocks,
+    splitStreamingMarkdownBlocks,
   } from '~/utils/markdown'
   import ReportDiffView from './ReportDiffView.vue'
   import ReportOutline from './ReportOutline.vue'
@@ -80,29 +81,97 @@
   const revisionHighlightLabel = computed(() =>
     t('workspace.report.toggleHighlight', revisedIds.value.size),
   )
-  const renderedBlocks = computed(() => {
-    let specCount = 0
-    const blocks = splitMarkdownBlocks(markdown.value)
-    return blocks
-      .map(({ id, token }, index) => {
-        if (token.type === 'code' && token.lang?.trim().toLowerCase() === 'spec') {
-          const streaming = Boolean(showingDraft.value && index === blocks.length - 1)
-          const [segment] = splitMixedMarkdownAndSpecs(token.raw, { streaming })
-          if (segment?.type === 'spec') {
-            if (++specCount > GENUI_LIMITS.maxSpecBlocksPerDoc) {
-              return segment.spec
-                ? { id, html: renderSafeMarkdown(specToMarkdown(segment.spec), props.learnings) }
-                : undefined
-            }
-            if (!segment.spec && !segment.pending) return undefined
-            return { id, segment, streaming: streaming && !segment.closed }
-          }
-        }
-        const heading = token.type === 'heading' && (token.depth === 2 || token.depth === 3)
-        return { id, html: renderSafeMarkdown([token], props.learnings), heading }
-      })
-      .filter((block) => block !== undefined)
+
+  type BlockInput = {
+    reportId?: string
+    draft: boolean
+    parsed: ReturnType<typeof splitStreamingMarkdownBlocks>
+  }
+  type RenderedBlock = {
+    html?: string
+    heading?: boolean
+    segment?: Extract<ReturnType<typeof splitMixedMarkdownAndSpecs>[number], { type: 'spec' }>
+    streaming?: boolean
+  }
+  type SpecMode = 'spec' | 'overflow'
+  type CachedBlock = { block?: RenderedBlock; countsAsSpec?: boolean }
+  type ReportRender = {
+    input: BlockInput
+    signature: string
+    cache: Map<string, CachedBlock>
+    blocks: (RenderedBlock & { id: number })[]
+  }
+  const reportBlocks = computed<BlockInput>((previous) => {
+    const reportId = activeReport.value?.id
+    const draft = Boolean(showingDraft.value)
+    const source = markdown.value
+    if (previous?.reportId === reportId && previous?.draft === draft) {
+      if (source === previous.parsed.source) return previous
+      if (draft)
+        return { reportId, draft, parsed: splitStreamingMarkdownBlocks(source, previous.parsed) }
+    }
+    return { reportId, draft, parsed: splitStreamingMarkdownBlocks(source) }
   })
+  const signature = computed(() => learningsSignature(props.learnings))
+  const reportRender = computed<ReportRender>((previous) => {
+    const input = reportBlocks.value
+    const currentSignature = signature.value
+    if (previous?.input === input && previous.signature === currentSignature) return previous
+
+    const { blocks, definitions } = input.parsed
+    const reusable =
+      previous?.signature === currentSignature &&
+      previous.input.reportId === input.reportId &&
+      previous.input.draft === input.draft &&
+      previous.input.parsed.definitions === definitions
+        ? previous.cache
+        : undefined
+    const cache = new Map<string, CachedBlock>()
+    const rendered: ReportRender['blocks'] = []
+    let specCount = 0
+    for (const { id, token } of blocks) {
+      const tail = input.draft && id === blocks.length - 1
+      const specMode =
+        token.type === 'code' && token.lang?.trim().toLowerCase() === 'spec'
+          ? specCount < GENUI_LIMITS.maxSpecBlocksPerDoc
+            ? 'spec'
+            : 'overflow'
+          : undefined
+      const key = `${specMode ?? token.type}:${token.raw}`
+      const cached = !tail ? (cache.get(key) ?? reusable?.get(key)) : undefined
+      const result = cached ?? renderBlock(token, tail, specMode)
+      if (!tail) cache.set(key, result)
+      if (result.countsAsSpec) specCount++
+      if (result.block) rendered.push({ id, ...result.block })
+    }
+    return { input, signature: currentSignature, cache, blocks: rendered }
+  })
+  const renderedBlocks = computed(() => reportRender.value.blocks)
+
+  function renderBlock(
+    token: BlockInput['parsed']['blocks'][number]['token'],
+    streaming: boolean,
+    specMode?: SpecMode,
+  ): CachedBlock {
+    if (specMode) {
+      const [segment] = splitMixedMarkdownAndSpecs(token.raw, { streaming })
+      if (segment?.type === 'spec') {
+        if (specMode === 'overflow') {
+          const block = segment.spec
+            ? { html: renderSafeMarkdown(specToMarkdown(segment.spec), props.learnings) }
+            : undefined
+          return { countsAsSpec: true, block }
+        }
+        const block =
+          segment.spec || segment.pending
+            ? { segment, streaming: streaming && !segment.closed }
+            : undefined
+        return { countsAsSpec: true, block }
+      }
+    }
+    const heading = token.type === 'heading' && (token.depth === 2 || token.depth === 3)
+    return { block: { html: renderSafeMarkdown([token], props.learnings), heading } }
+  }
   const citedIndices = computed(() => {
     const indices = showingDraft.value ? [] : (activeReport.value?.citedIndices ?? [])
     return [...new Set(indices)].filter((index) => index > 0 && props.learnings[index - 1])

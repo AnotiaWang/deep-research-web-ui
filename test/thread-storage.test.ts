@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { it, type TestContext } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { createResearchBlackboard } from '~~/lib/core/research-blackboard'
 import type { ResearchThread } from '~~/shared/types/agent-thread'
 import { useAgentHarness } from '~/composables/useAgentHarness'
@@ -32,7 +33,7 @@ function thread(id = 'one', title = 'initial'): ResearchThread {
 
 function browserGlobals(t: TestContext, globals: Record<string, unknown> = {}) {
   for (const [key, value] of Object.entries({
-    window: {},
+    window: { location: new URL('http://localhost') },
     document: new EventTarget(),
     localStorage: undefined,
     BroadcastChannel: undefined,
@@ -281,6 +282,114 @@ it('retries the failed read from an error thread and resets only the target read
   assert.deepEqual(calls, ['/api/agent/tool', '/api/agent/turn'])
 })
 
+it('publishes report drafts in frames and flushes the last delta on completion or stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  browserGlobals(t, {
+    useRuntimeConfig: () => ({
+      app: { baseURL: '' },
+      public: { serverMode: true, agentTurnTimeoutMs: 1000, agentToolTimeoutMs: 1000 },
+    }),
+    useConfigStore: () => ({
+      isConfigValid: true,
+      config: { ai: {}, webSearch: { provider: 'tavily' } },
+    }),
+    useI18n: () => ({ locale: ref('en') }),
+    useLocalStorage: () => ref(''),
+    useState: () => ref(false),
+  })
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+  const store = useThreadsStore()
+  const harness = useAgentHarness()
+  const created = await store.createThread()
+  const initial = {
+    ...created,
+    blackboard: {
+      ...created.blackboard,
+      learnings: [{ sourceNodeId: '0', url: 'https://example.com', learning: 'Finding' }],
+    },
+  }
+  store.publishThread(initial)
+  await store.checkpointThread(initial)
+
+  let callId = 'draft'
+  const encoder = new TextEncoder()
+  const frame = (event: unknown) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
+  let tool = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  let turn = 0
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/agent/tool')
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            init.signal?.addEventListener('abort', () => controller.error(init.signal?.reason))
+            tool.resolve(controller)
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    return new Response(
+      frame({
+        type: 'turn-complete',
+        result: {
+          text: turn ? 'Done' : '',
+          reasoning: '',
+          toolCalls: turn++ ? [] : [{ callId, toolName: 'write_report', args: {} }],
+          resolvedMode: 'tools',
+        },
+      }),
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+  })
+  const drafts: string[] = []
+  t.after(
+    watch(harness.streamingReportMarkdown, (markdown) => drafts.push(markdown), { flush: 'sync' }),
+  )
+  const run = harness.sendOrQueue('Write the report')
+  const stream = await tool.promise
+  for (const delta of ['# ', 'Report', '\n']) stream.enqueue(frame({ type: 'report_delta', delta }))
+  await setImmediate()
+  assert.deepEqual(drafts, [])
+  t.mock.timers.tick(50)
+  assert.deepEqual(drafts, ['# Report\n'])
+  stream.enqueue(frame({ type: 'report_delta', delta: 'Tail' }))
+  stream.enqueue(
+    frame({
+      type: 'report_complete',
+      outcome: {
+        kind: 'write_report',
+        title: 'Report',
+        markdown: '# Report\nTail',
+        headings: ['Report'],
+        citedIndices: [],
+        citationCount: 0,
+      },
+    }),
+  )
+  stream.close()
+  await run
+  assert.deepEqual(drafts, ['# Report\n', '# Report\nTail', ''])
+  assert.equal(store.activeThread?.reports[0]?.markdown, '# Report\nTail')
+  t.mock.timers.tick(50)
+  assert.equal(harness.streamingReportMarkdown.value, '')
+
+  turn = 0
+  callId = 'stopped-draft'
+  tool = Promise.withResolvers()
+  drafts.length = 0
+  const stoppedRun = harness.sendOrQueue('Write another report')
+  const stoppedStream = await tool.promise
+  stoppedStream.enqueue(frame({ type: 'report_delta', delta: 'Partial' }))
+  await setImmediate()
+  assert.deepEqual(drafts, [])
+  await harness.stop()
+  await stoppedRun
+  t.mock.timers.tick(50)
+  assert.deepEqual(drafts, ['Partial', ''])
+  assert.equal(store.activeThread?.reports.length, 1)
+})
+
 it('provides detached snapshots, metadata and descending listing without IndexedDB', async () => {
   const storage = createIndexedDBThreadStorage()
   assert.equal(storage.persistent, false)
@@ -331,6 +440,76 @@ it('flushes one in-flight write per ID, coalesces streamed snapshots and snapsho
   await first
   await coordinator.flushAll()
   assert.deepEqual(calls, ['initial', 'other thread', 'latest'])
+  assert.equal((await storage.getThread('one'))?.title, 'latest')
+})
+
+it('debounces after an ordinary in-flight write and only serializes the latest immutable snapshot', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const storage = createMemoryThreadStorage()
+  const put = storage.putThread
+  const releaseFirst = Promise.withResolvers<void>()
+  const written = t.mock.fn()
+  const toJSON = t.mock.fn((snapshot: ResearchThread) => snapshot)
+  const puts: string[] = []
+  storage.putThread = async (snapshot) => {
+    puts.push(snapshot.title)
+    if (snapshot.title === 'first') await releaseFirst.promise
+    await put(snapshot)
+  }
+  const coordinator = new ThreadWriteCoordinator(storage, { onWritten: written })
+  function immutable(title: string) {
+    const snapshot = Object.freeze(thread('one', title))
+    return Object.freeze({ ...snapshot, toJSON: () => toJSON(snapshot) })
+  }
+
+  coordinator.schedule(immutable('first'), true)
+  assert.equal(toJSON.mock.callCount(), 0)
+  t.mock.timers.tick(400)
+  await setImmediate()
+  assert.deepEqual(puts, ['first'])
+  assert.equal(written.mock.callCount(), 0)
+  coordinator.schedule(immutable('dropped'), true)
+  coordinator.schedule(immutable('latest'), true)
+  assert.equal(toJSON.mock.callCount(), 1)
+
+  releaseFirst.resolve()
+  await setImmediate()
+  t.mock.timers.tick(399)
+  await setImmediate()
+  assert.deepEqual(puts, ['first'])
+  assert.equal(written.mock.callCount(), 1)
+  t.mock.timers.tick(1)
+  await setImmediate()
+  assert.deepEqual(puts, ['first', 'latest'])
+  assert.equal(written.mock.callCount(), 2)
+  assert.equal(toJSON.mock.callCount(), 2)
+})
+
+it('promotes a debounced in-flight write to a flush barrier and waits for the latest commit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const storage = createMemoryThreadStorage()
+  const put = storage.putThread
+  const release = Promise.withResolvers<void>()
+  const commitLatest = Promise.withResolvers<void>()
+  const writes: string[] = []
+  storage.putThread = async (snapshot) => {
+    writes.push(snapshot.title)
+    await (snapshot.title === 'first' ? release.promise : commitLatest.promise)
+    await put(snapshot)
+  }
+  const coordinator = new ThreadWriteCoordinator(storage)
+  coordinator.schedule(thread('one', 'first'))
+  t.mock.timers.tick(400)
+  await setImmediate()
+  const flushed = t.mock.fn()
+  const flush = coordinator.flush(thread('one', 'checkpoint')).then(flushed)
+  coordinator.schedule(thread('one', 'latest'))
+  release.resolve()
+  await setImmediate()
+  assert.deepEqual(writes, ['first', 'latest'])
+  assert.equal(flushed.mock.callCount(), 0)
+  commitLatest.resolve()
+  await flush
   assert.equal((await storage.getThread('one'))?.title, 'latest')
 })
 

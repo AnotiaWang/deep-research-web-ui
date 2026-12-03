@@ -1,11 +1,16 @@
 <script setup lang="ts">
   import { useIntervalFn } from '@vueuse/core'
-  import type { AssistantMessagePart, ThreadSettings } from '~~/shared/types/agent-thread'
+  import type {
+    AssistantMessagePart,
+    ReportVersion,
+    ThreadSettings,
+  } from '~~/shared/types/agent-thread'
   import { AGENT_BUDGET_PRESETS } from '~~/shared/types/agent-thread'
   import { toClientErrorMessage } from '~~/shared/utils/redact'
   import { readClarificationReply, type AgentHarness } from '~/composables/useAgentHarness'
+  import { learningsSignature } from '~/utils/markdown'
   import ActivityRail from './ActivityRail.vue'
-  import ActivityStepItem from './ActivityStepItem.vue'
+  import ActivityStepItem, { activityClockKey } from './ActivityStepItem.vue'
   import AssistantMarkdown from './AssistantMarkdown.vue'
   import ClarificationCard from './ClarificationCard.vue'
   import ComposerDock from './ComposerDock.vue'
@@ -98,7 +103,19 @@
       return { message, groups, clarificationReplies }
     }),
   )
+  const learnings = computed(() => thread.value?.blackboard.learnings ?? [])
+  const citationSignature = computed(() => learningsSignature(learnings.value))
+  const reports = computed(() => thread.value?.reports)
+  const reportsByCallId = computed(() => {
+    const byCallId = new Map<string, ReportVersion>()
+    for (const report of reports.value ?? []) {
+      const callId = report.sourceToolCallId
+      if (callId !== undefined && !byCallId.has(callId)) byCallId.set(callId, report)
+    }
+    return byCallId
+  })
   const clockMs = ref(Date.now())
+  provide(activityClockKey, { clockMs, isRunning })
   const { pause: pauseClock, resume: resumeClock } = useIntervalFn(
     () => {
       clockMs.value = Date.now()
@@ -124,12 +141,6 @@
     (running) => (running ? resumeClock() : pauseClock()),
     { immediate: true },
   )
-
-  function toolDuration(part: Extract<AssistantMessagePart, { type: 'tool_call' }>) {
-    if (part.durationMs !== undefined) return part.durationMs
-    if (part.status === 'running' && part.startedAtMs !== undefined && isRunning.value)
-      return Math.max(0, clockMs.value - part.startedAtMs)
-  }
 
   function trackScroll() {
     const el = scroller.value
@@ -340,12 +351,7 @@
                     :part="part"
                     :highlighted="highlightedCallId === part.callId"
                     :nodes="thread?.graph.nodes"
-                    :duration-ms="toolDuration(part)"
-                    :report="
-                      thread?.reports.find(
-                        ({ sourceToolCallId }) => sourceToolCallId === part.callId,
-                      )
-                    "
+                    :report="reportsByCallId.get(part.callId)"
                     :disabled="isRunning"
                     @locate-node="emit('locate-node', $event)"
                     @retry-node="retryGraphNode"
@@ -368,7 +374,8 @@
               <AssistantMarkdown
                 v-else
                 :markdown="group.markdown"
-                :learnings="thread?.blackboard.learnings ?? []"
+                :learnings="learnings"
+                :citation-signature="citationSignature"
                 :streaming="
                   isRunning &&
                   messageIndex === (thread?.messages.length ?? 0) - 1 &&

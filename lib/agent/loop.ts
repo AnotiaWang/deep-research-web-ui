@@ -42,6 +42,7 @@ import { normalizeReadableUrl } from '~~/shared/utils/source-url'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
 
 export interface AgentLoopCallbacks {
+  /** Published snapshots are immutable and may share data with later snapshots. */
   onStateChange: (snapshot: ResearchThread) => void
   onCheckpoint: (snapshot: ResearchThread) => Promise<void> | void
   onModeFallback?: (mode: 'json', reason: string) => void
@@ -97,10 +98,52 @@ class UserStopError extends Error {
 const now = () => new Date().toISOString()
 const cloneThread = (thread: ResearchThread) => JSON.parse(JSON.stringify(thread)) as ResearchThread
 const REASONING_BOUNDARY_LOOKAHEAD = 256
-const REASONING_PUBLISH_INTERVAL_MS = 50
+const STREAM_PUBLISH_INTERVAL_MS = 50
 const UNSEGMENTED_SCRIPT =
   /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Thai}|\p{Script=Lao}|\p{Script=Khmer}|\p{Script=Myanmar}/u
 let reasoningSegmenter: Intl.Segmenter | undefined
+
+/** Detach changed JSON values from the working state, preserving unchanged snapshot branches. */
+function shareSnapshot<T>(value: T, previous?: T): T
+function shareSnapshot(value: unknown, previous: unknown): unknown {
+  if (typeof value === 'number') return Number.isFinite(value) ? value || 0 : null
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined
+  if (typeof value === 'bigint') throw new TypeError('Cannot serialize a BigInt in a thread')
+  if (!value || typeof value !== 'object') return value
+
+  // Tool inputs can contain opaque values; keep their existing JSON representation.
+  if ('toJSON' in value && typeof value.toJSON === 'function') {
+    const json = JSON.stringify(value)
+    return json === undefined ? undefined : shareSnapshot(JSON.parse(json), previous)
+  }
+  if (Array.isArray(value)) {
+    const old = Array.isArray(previous) ? previous : []
+    let next: unknown[] | undefined =
+      Array.isArray(previous) && value.length === old.length ? undefined : []
+    for (let index = 0; index < value.length; index++) {
+      const entry = shareSnapshot(value[index], old[index]) ?? null
+      if (!next && entry !== old[index]) next = old.slice(0, index)
+      next?.push(entry)
+    }
+    return next ?? old
+  }
+
+  const old =
+    previous && typeof previous === 'object' && !Array.isArray(previous)
+      ? (previous as Record<string, unknown>)
+      : undefined
+  const entries: [string, unknown][] = []
+  let unchanged = !!old
+  for (const [key, child] of Object.entries(value)) {
+    const entry = shareSnapshot(child, old && Object.hasOwn(old, key) ? old[key] : undefined)
+    if (entry === undefined) continue
+    entries.push([key, entry])
+    unchanged &&= Object.hasOwn(old!, key) && entry === old![key]
+  }
+  return unchanged && entries.length === Object.keys(old!).length
+    ? old
+    : Object.fromEntries(entries)
+}
 
 function reasoningTailStart(text: string, minimum: number): number | undefined {
   if (/\s/u.test(text[minimum - 1]!) && text.slice(minimum - 1, minimum + 1) !== '\r\n')
@@ -174,25 +217,81 @@ export function createAgentLoop(
   let activeRun: Promise<void> | undefined
   let step: AbortController | undefined
   let stopRequested = false
-  let reasoningPublishTimer: ReturnType<typeof setTimeout> | undefined
+  let streamPublishTimer: ReturnType<typeof setTimeout> | undefined
+  let published: ResearchThread | undefined
+  let snapshotBlackboard: ResearchThread['blackboard'] | undefined
+  let streamingAssistant: AssistantThreadMessage | undefined
+  const streamingNodes = new Set<ResearchGraphNode>()
+  let workerStateChanged = false
   const activeReport = () => thread.reports.find(({ id }) => id === thread.activeReportId)
-  function publish() {
-    if (reasoningPublishTimer !== undefined) {
-      clearTimeout(reasoningPublishTimer)
-      reasoningPublishTimer = undefined
+
+  function capture(streamOnly = false) {
+    clearTimeout(streamPublishTimer)
+    streamPublishTimer = undefined
+    if (streamOnly && published && !workerStateChanged) {
+      // Turns and worker batches do not overlap; stream deltas only touch these paths.
+      if (streamingAssistant) {
+        const index = thread.messages.length - 1
+        const assistant = shareSnapshot(streamingAssistant, published.messages[index])
+        if (assistant !== published.messages[index]) {
+          const messages = published.messages.slice()
+          messages[index] = assistant
+          published = { ...published, messages }
+        }
+      } else if (streamingNodes.size) {
+        const previous = published.graph
+        let nodes: ResearchGraphNode[] | undefined
+        for (const [index, node] of thread.graph.nodes.entries()) {
+          if (!streamingNodes.has(node)) continue
+          const snapshot = shareSnapshot(node, previous.nodes[index])
+          if (snapshot === previous.nodes[index]) continue
+          nodes ??= previous.nodes.slice()
+          nodes[index] = snapshot
+        }
+        if (nodes) published = { ...published, graph: { ...previous, nodes } }
+      }
+    } else {
+      // Semantic events can also update older messages (clarification, plan, resume).
+      // Checkpoint supplies an already detached blackboard; only compare it when replaced.
+      const previous = published
+      const next = shareSnapshot(
+        { ...thread, blackboard: undefined },
+        previous && {
+          ...previous,
+          blackboard: undefined,
+        },
+      )
+      snapshotBlackboard ??= shareSnapshot(thread.blackboard)
+      published = { ...next, blackboard: snapshotBlackboard }
     }
-    callbacks.onStateChange(cloneThread(thread))
+    streamingAssistant = undefined
+    streamingNodes.clear()
+    workerStateChanged = false
+    return published
+  }
+
+  function publish(streamOnly = false) {
+    callbacks.onStateChange(capture(streamOnly))
+  }
+
+  function schedulePublish() {
+    streamPublishTimer ??= setTimeout(() => publish(true), STREAM_PUBLISH_INTERVAL_MS)
+  }
+
+  function flushStream() {
+    if (streamPublishTimer !== undefined) publish(true)
   }
 
   function checkpoint() {
     thread.updatedAt = now()
     thread.blackboard = blackboard.serialize()
-    const snapshot = cloneThread(thread)
+    snapshotBlackboard = shareSnapshot(thread.blackboard, snapshotBlackboard)
+    const snapshot = capture()
     const write = checkpointTail.then(() => callbacks.onCheckpoint(snapshot))
     checkpointTail = write.catch(() => {
       /* Allow the next snapshot to persist after a failed write. */
     })
-    publish()
+    callbacks.onStateChange(snapshot)
     return write
   }
 
@@ -317,12 +416,18 @@ export function createAgentLoop(
             assistant.parts.push(reasoning)
           }
           reasoning.text += event.delta
+          streamingAssistant = assistant
+          schedulePublish()
+          continue
         } else if (event.type === 'text-delta') {
           if (!text) {
             text = { type: 'text', markdown: '' }
             assistant.parts.push(text)
           }
           text.markdown += event.delta
+          streamingAssistant = assistant
+          schedulePublish()
+          continue
         } else if (event.type === 'tool-call') {
           const { callId, toolName, args } = event.toolCall
           assistant.parts.push({
@@ -333,6 +438,7 @@ export function createAgentLoop(
             status: 'pending',
           })
         } else if (event.type === 'mode-fallback') {
+          flushStream()
           thread.resolvedTransportMode = 'json'
           if (reasoning) assistant.parts.splice(assistant.parts.indexOf(reasoning), 1)
           reasoning = undefined
@@ -349,6 +455,7 @@ export function createAgentLoop(
       }
       throwIfAborted(signal)
     } catch (error) {
+      flushStream()
       if (signal.aborted || isAbortError(error)) {
         if (text?.markdown.trim()) {
           text.interrupted = true
@@ -357,6 +464,7 @@ export function createAgentLoop(
       } else thread.messages.splice(thread.messages.indexOf(assistant), 1)
       throw error
     }
+    flushStream()
     if (!result) {
       thread.messages.splice(thread.messages.indexOf(assistant), 1)
       return {
@@ -555,10 +663,10 @@ export function createAgentLoop(
         break
     }
     callbacks.onToolEvent?.(part.callId, event)
-    // Reasoning deltas can arrive faster than the UI can use full thread snapshots.
-    if (event.type === 'extracting_reasoning')
-      reasoningPublishTimer ??= setTimeout(publish, REASONING_PUBLISH_INTERVAL_MS)
-    else publish()
+    if (event.type === 'extracting_reasoning') {
+      streamingNodes.add(node)
+      schedulePublish()
+    } else publish()
   }
 
   async function runEvidenceBatch(
@@ -624,6 +732,7 @@ export function createAgentLoop(
           const { part, task, node } = job
           try {
             throwIfAborted(signal)
+            workerStateChanged = true
             part.startedAtMs ??= Date.now()
             part.status = 'running'
             activeNodeIds.add(node.id)
@@ -636,6 +745,7 @@ export function createAgentLoop(
             startedJobs.add(job)
             for await (const event of transport.runTool(request)) {
               if (event.type === 'worker_complete' && event.nodeId === task.nodeId) {
+                flushStream()
                 outcomes.set(job, event.outcome)
                 if (signal.aborted) aborted.add(job)
                 callbacks.onToolEvent?.(part.callId, event)
@@ -648,6 +758,7 @@ export function createAgentLoop(
             if (signal.aborted || isAbortError(error)) aborted.add(job)
             else node.error = getStreamErrorMessage({ error })
           } finally {
+            workerStateChanged = true
             if (startedJobs.has(job)) lastEvidenceFinish.set(part, Date.now())
             activeNodeIds.delete(node.id)
             if (part.progress)

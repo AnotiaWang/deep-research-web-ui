@@ -17,6 +17,7 @@
   let pendingAnchor: HTMLAnchorElement | undefined
   let openTimer: ReturnType<typeof setTimeout> | undefined
   let leaveTimer: ReturnType<typeof setTimeout> | undefined
+  let positionFrame: number | undefined
 
   function keepOpen() {
     clearTimeout(leaveTimer)
@@ -26,6 +27,8 @@
     const anchor = citation.value?.anchor
     clearTimeout(openTimer)
     clearTimeout(leaveTimer)
+    if (positionFrame !== undefined) cancelAnimationFrame(positionFrame)
+    positionFrame = undefined
     pendingAnchor = undefined
     citation.value = undefined
     position.value = undefined
@@ -78,10 +81,18 @@
     const below = rect.bottom + gap
     const above = rect.top - gap - offsetHeight
     const top = below + offsetHeight <= height - margin || above < margin ? below : above
-    position.value = {
-      top: `${Math.max(margin, Math.min(top, height - offsetHeight - margin))}px`,
-      left: `${Math.max(margin, Math.min(rect.left, width - offsetWidth - margin))}px`,
-    }
+    const nextTop = `${Math.max(margin, Math.min(top, height - offsetHeight - margin))}px`
+    const nextLeft = `${Math.max(margin, Math.min(rect.left, width - offsetWidth - margin))}px`
+    if (position.value?.top !== nextTop || position.value.left !== nextLeft)
+      position.value = { top: nextTop, left: nextLeft }
+  }
+
+  function schedulePositionUpdate() {
+    if (positionFrame !== undefined || !citation.value) return
+    positionFrame = requestAnimationFrame(() => {
+      positionFrame = undefined
+      updatePosition()
+    })
   }
 
   const scope = toRef(props, 'scope')
@@ -120,7 +131,7 @@
   useResizeObserver(panel, updatePosition)
   useMutationObserver(
     computed(() => (citation.value ? props.scope : null)),
-    updatePosition,
+    schedulePositionUpdate,
     {
       childList: true,
       subtree: true,

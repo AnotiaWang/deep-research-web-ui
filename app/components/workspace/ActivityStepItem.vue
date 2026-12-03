@@ -1,3 +1,12 @@
+<script lang="ts">
+  import type { InjectionKey, Ref } from 'vue'
+
+  export const activityClockKey: InjectionKey<{
+    clockMs: Readonly<Ref<number>>
+    isRunning: Readonly<Ref<boolean>>
+  }> = Symbol('activity clock')
+</script>
+
 <script setup lang="ts">
   import { normalizeQueryKey, searchPlanKey } from '~~/lib/core/research-blackboard'
   import type {
@@ -14,7 +23,6 @@
     highlighted?: boolean
     nodes?: ReadonlyArray<ResearchGraphNode>
     report?: ReportVersion
-    durationMs?: number
     disabled?: boolean
   }>()
   const emit = defineEmits<{
@@ -23,6 +31,13 @@
     'open-report': [reportId?: string]
   }>()
   const { t, n } = useI18n()
+  const clock = inject(activityClockKey)
+  const durationMs = computed(() => {
+    const { durationMs, status, startedAtMs } = props.part
+    if (durationMs !== undefined) return durationMs
+    if (status === 'running' && startedAtMs !== undefined && clock?.isRunning.value)
+      return Math.max(0, clock.clockMs.value - startedAtMs)
+  })
   const open = ref(false)
   const showAll = ref(false)
   const icons = {

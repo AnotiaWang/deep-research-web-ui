@@ -21,6 +21,20 @@ function toCloneable<T>(value: T): T {
   return value === undefined ? value : JSON.parse(JSON.stringify(value))
 }
 
+// A coordinator hands the adapters a detached, JSON-compatible value. Direct writes
+// still take their own copy, including writes from reactive or otherwise mutable callers.
+const preparedThreadWrites = new WeakSet<ResearchThread>()
+
+function prepareThreadWrite(thread: ResearchThread): ResearchThread {
+  const snapshot = toCloneable(thread)
+  preparedThreadWrites.add(snapshot)
+  return snapshot
+}
+
+function threadWriteSnapshot(thread: ResearchThread): ResearchThread {
+  return preparedThreadWrites.has(thread) ? thread : toCloneable(thread)
+}
+
 export function createMemoryThreadStorage(): ThreadStorage {
   const threads = new Map<string, ResearchThread>()
   const meta = new Map<string, unknown>()
@@ -35,7 +49,7 @@ export function createMemoryThreadStorage(): ThreadStorage {
       return toCloneable(threads.get(id))
     },
     async putThread(thread) {
-      threads.set(thread.id, toCloneable(thread))
+      threads.set(thread.id, threadWriteSnapshot(thread))
     },
     async putThreadIfAbsent(thread) {
       if (threads.has(thread.id)) return false
@@ -156,7 +170,7 @@ export function createIndexedDBThreadStorage(idb?: IDBFactory): ThreadStorage {
     },
     getThread: (id) => request('threads', 'readonly', (store) => store.get(id)),
     async putThread(thread) {
-      const snapshot = toCloneable(thread)
+      const snapshot = threadWriteSnapshot(thread)
       await request('threads', 'readwrite', (store) => store.put(snapshot))
     },
     putThreadIfAbsent(thread) {
@@ -192,6 +206,7 @@ interface PendingThreadWrite {
   pending?: ResearchThread
   timer?: ReturnType<typeof setTimeout>
   inFlight?: Promise<void>
+  force?: boolean
 }
 
 export interface ThreadWriteOptions {
@@ -212,56 +227,75 @@ export class ThreadWriteCoordinator {
     this.options = options
   }
 
-  private queue(thread: ResearchThread) {
+  private queue(thread: ResearchThread, immutable: boolean) {
     if (this.deleted.has(thread.id)) return
     let write = this.writes.get(thread.id)
     if (!write) {
       write = {}
       this.writes.set(thread.id, write)
     }
-    write.pending = toCloneable(thread)
+    write.pending = immutable ? thread : prepareThreadWrite(thread)
     clearTimeout(write.timer)
+    write.timer = undefined
     return write
   }
 
-  schedule(thread: ResearchThread): void {
-    const write = this.queue(thread)
+  /** Pass immutable only when the caller owns the snapshot and will never mutate it. */
+  schedule(thread: ResearchThread, immutable = false): void {
+    const write = this.queue(thread, immutable)
     if (!write || write.inFlight) return
+    this.debounce(thread.id, write)
+  }
+
+  private debounce(id: string, write: PendingThreadWrite) {
     write.timer = setTimeout(() => {
-      void this.drain(thread.id, write).catch(() => {})
+      if (this.writes.get(id) === write) void this.drain(id, write).catch(() => {})
     }, this.options.debounceMs ?? 400)
   }
 
-  flush(thread: ResearchThread): Promise<void> {
-    const write = this.queue(thread)
-    return write ? this.drain(thread.id, write) : Promise.resolve()
+  flush(thread: ResearchThread, immutable = false): Promise<void> {
+    const write = this.queue(thread, immutable)
+    return write ? this.drain(thread.id, write, true) : Promise.resolve()
   }
 
   async flushAll(): Promise<void> {
-    await Promise.all([...this.writes].map(([id, write]) => this.drain(id, write)))
+    await Promise.all([...this.writes].map(([id, write]) => this.drain(id, write, true)))
   }
 
-  private drain(id: string, write: PendingThreadWrite): Promise<void> {
+  private drain(id: string, write: PendingThreadWrite, force = false): Promise<void> {
     clearTimeout(write.timer)
     write.timer = undefined
+    if (force) write.force = true
     write.inFlight ??= Promise.resolve().then(async () => {
+      let failed: ResearchThread | undefined
       try {
         while (write.pending && !this.deleted.has(id)) {
           const snapshot = write.pending
           write.pending = undefined
           try {
-            await this.storage.putThread(snapshot)
+            const prepared = preparedThreadWrites.has(snapshot)
+              ? snapshot
+              : prepareThreadWrite(snapshot)
+            await this.storage.putThread(prepared)
           } catch (error) {
             this.options.onError?.(id, error)
-            if (write.pending && !this.deleted.has(id)) continue
-            if (!this.deleted.has(id)) write.pending = snapshot
+            if (!this.deleted.has(id)) {
+              if (write.pending) {
+                if (write.force) continue
+                break
+              }
+              write.pending = failed = snapshot
+            }
             throw error
           }
           if (!this.deleted.has(id)) this.options.onWritten?.(id)
+          if (!write.force) break
         }
       } finally {
         write.inFlight = undefined
+        write.force = false
         if (!write.pending) this.writes.delete(id)
+        else if (write.pending !== failed && !this.deleted.has(id)) this.debounce(id, write)
       }
     })
     return write.inFlight

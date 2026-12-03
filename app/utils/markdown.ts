@@ -1,9 +1,76 @@
 import DOMPurify from 'dompurify'
 import type { Token } from 'marked'
 import type { ResearchLearning } from '~~/shared/types/research-session'
-import { markdownParser } from '~~/shared/utils/markdown-blocks'
+import { isMarkdownBlock, markdownParser } from '~~/shared/utils/markdown-blocks'
 
 export { splitMarkdownBlocks } from '~~/shared/utils/markdown-blocks'
+
+type CitationSource = Pick<ResearchLearning, 'url' | 'title'>
+
+export function learningsSignature(learnings: ReadonlyArray<CitationSource>) {
+  return JSON.stringify(learnings.map(({ url, title }) => [url, title || url]))
+}
+
+type MarkdownBlock = { id: number; markdown: string; token: Token }
+type MarkdownBlockState = {
+  source: string
+  blocks: MarkdownBlock[]
+  definitions: string
+  resumeOffset: number
+  stableCount: number
+}
+
+export function splitStreamingMarkdownBlocks(
+  source: string,
+  previous?: MarkdownBlockState,
+): MarkdownBlockState {
+  if (source === previous?.source) return previous
+
+  const resume =
+    previous?.resumeOffset && source.startsWith(previous.source) && !source.includes('\r')
+      ? previous
+      : undefined
+  const offset = resume?.resumeOffset ?? 0
+  const tokens = markdownParser.lexer(source.slice(offset))
+  const definitions = Object.entries(tokens.links)
+  // Later definitions can change inline tokens in any earlier block.
+  if (resume && definitions.length) return splitStreamingMarkdownBlocks(source)
+
+  const blocks = resume ? resume.blocks.slice(0, resume.stableCount) : []
+  let stableCount = blocks.length
+  let resumeOffset = offset
+  let tokenOffset = offset
+  let paragraphBeforeBlank = false
+  let lastToken: Token | undefined
+  for (const token of tokens) {
+    // Marked normalizes line endings and can synthesize raw text. Only use offsets that
+    // still match the source; a checkpoint always starts at an intact top-level line.
+    if (tokenOffset !== -1 && source.startsWith(token.raw, tokenOffset)) {
+      const startsLine = tokenOffset > 0 && source[tokenOffset - 1] === '\n'
+      const atxHeading = token.type === 'heading' && /^ {0,3}#{1,6}[ \t\n]/.test(token.raw)
+      const nextProse = paragraphBeforeBlank && /^\p{L}/u.test(token.raw)
+      if (startsLine && (atxHeading || nextProse) && source.indexOf('\n', tokenOffset) !== -1) {
+        stableCount = blocks.length
+        resumeOffset = tokenOffset
+      }
+      tokenOffset += token.raw.length
+    } else {
+      tokenOffset = -1
+    }
+    paragraphBeforeBlank =
+      lastToken?.type === 'paragraph' && token.type === 'space' && /\n[ \t]*\n$/.test(token.raw)
+    lastToken = token
+    if (isMarkdownBlock(token)) blocks.push({ id: blocks.length, markdown: token.raw, token })
+  }
+
+  return {
+    source,
+    blocks,
+    definitions: definitions.length ? JSON.stringify(definitions) : '',
+    resumeOffset: definitions.length ? 0 : resumeOffset,
+    stableCount,
+  }
+}
 
 const allowedTags = [
   'a',
@@ -135,13 +202,16 @@ export function getCitationIndex(event: MouseEvent, learnings: ReadonlyArray<Res
   return citation.index
 }
 
+const defaultRenderer = new markdownParser.Renderer()
+let markdownTemplate: HTMLTemplateElement | undefined
+
 export function renderSafeMarkdown(
   markdown: string | Token[],
   learnings: ReadonlyArray<ResearchLearning> = [],
 ) {
   if (!import.meta.client) return ''
 
-  const renderer = new markdownParser.Renderer()
+  const renderer = learnings.length ? new markdownParser.Renderer() : defaultRenderer
   if (learnings.length) {
     const renderText = renderer.text
     const renderLink = renderer.link
@@ -167,10 +237,11 @@ export function renderSafeMarkdown(
     }
   }
   const options = { ...markdownParser.defaults, renderer, silent: true, async: false as const }
+  // Marked's loose task-list renderer edits inline tokens. Keep cached lexer output reusable.
   const rendered =
     typeof markdown === 'string'
       ? markdownParser.parse(markdown, options)
-      : markdownParser.parser(markdown, options)
+      : markdownParser.parser(structuredClone(markdown), options)
   const sanitized = DOMPurify.sanitize(rendered, {
     ALLOWED_TAGS: allowedTags,
     ALLOWED_ATTR: allowedAttributes,
@@ -178,7 +249,7 @@ export function renderSafeMarkdown(
     ALLOW_DATA_ATTR: false,
   })
 
-  const template = document.createElement('template')
+  const template = (markdownTemplate ??= document.createElement('template'))
   template.innerHTML = sanitized
   template.content.querySelectorAll('a').forEach((anchor) => {
     const safeUrl = toSafeHttpUrl(anchor.getAttribute('href') ?? '')

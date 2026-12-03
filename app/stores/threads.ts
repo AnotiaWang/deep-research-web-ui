@@ -77,21 +77,44 @@ export const useThreadsStore = defineStore('threads', () => {
   const isPersistent = ref(false)
   const persistenceError = ref<string>()
   const activeThread = computed(() => getThread(activeThreadId.value))
+  const summaries = new WeakMap<ResearchThread, ThreadSummary>()
+  const immutableSnapshots = new WeakSet<ResearchThread>()
+  const sortKeys = computed<Array<Pick<ResearchThread, 'id' | 'updatedAt'>>>((previous) => {
+    const current = records.value
+    if (
+      previous?.length === current.length &&
+      current.every(
+        ({ id, updatedAt }, index) =>
+          id === previous[index]?.id && updatedAt === previous[index]?.updatedAt,
+      )
+    )
+      return previous
+    return current.map(({ id, updatedAt }) => ({ id, updatedAt }))
+  })
+  const order = computed(() => {
+    const keys = sortKeys.value
+    return keys
+      .map((_, index) => index)
+      .sort((a, b) => keys[b]!.updatedAt.localeCompare(keys[a]!.updatedAt))
+  })
   const threads = computed<ThreadSummary[]>(() =>
-    records.value
-      .map((thread) => {
-        const { id, title, status, createdAt, updatedAt, reports } = thread
-        return {
-          id,
-          title,
-          status,
-          createdAt,
-          updatedAt,
-          reportVersionCount: reports.length,
-          searchIndex: createThreadSearchIndex(thread),
-        }
-      })
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    order.value.map((index) => {
+      const thread = records.value[index]!
+      const cached = summaries.get(thread)
+      if (cached) return cached
+      const { id, title, status, createdAt, updatedAt, reports } = thread
+      const summary = {
+        id,
+        title,
+        status,
+        createdAt,
+        updatedAt,
+        reportVersionCount: reports.length,
+        searchIndex: createThreadSearchIndex(thread),
+      }
+      summaries.set(thread, summary)
+      return summary
+    }),
   )
   const owners = shallowReactive(new Map<string, ThreadOwner>())
   const pendingStops = shallowReactive(new Map<string, PendingStop>())
@@ -425,7 +448,7 @@ export const useThreadsStore = defineStore('threads', () => {
     owner?.release()
   }
 
-  function publishThread(snapshot: ResearchThread): void {
+  function publishThread(snapshot: ResearchThread, immutable = false): void {
     const current = getThread(snapshot.id)
     if (
       !current ||
@@ -441,8 +464,9 @@ export const useThreadsStore = defineStore('threads', () => {
           ? current.activeReportId
           : snapshot.activeReportId,
     }
+    if (immutable) immutableSnapshots.add(thread)
     upsert(thread)
-    coordinator.schedule(thread)
+    coordinator.schedule(thread, immutable)
   }
 
   async function checkpointThread(snapshot: ResearchThread): Promise<void> {
@@ -451,7 +475,9 @@ export const useThreadsStore = defineStore('threads', () => {
     // already be visible by the time a queued callback runs.
     const current = getThread(snapshot.id)
     if (current && (current.status !== 'running' || owners.has(snapshot.id)))
-      await coordinator.flush(current).catch(reportPersistenceError)
+      await coordinator
+        .flush(current, immutableSnapshots.has(current))
+        .catch(reportPersistenceError)
   }
 
   async function selectThread(id: string | undefined): Promise<void> {

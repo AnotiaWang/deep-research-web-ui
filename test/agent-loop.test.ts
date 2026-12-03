@@ -29,6 +29,12 @@ const planSteps: PlanStep[] = [
   { id: 'compare', title: 'Compare conflicting evidence', status: 'skipped' },
 ]
 
+function freezeSnapshot(value: object) {
+  Object.freeze(value)
+  for (const child of Object.values(value))
+    if (child && typeof child === 'object' && !Object.isFrozen(child)) freezeSnapshot(child)
+}
+
 function makeThread(maxSearches = 2, maxReads = 2): ResearchThread {
   const blackboard = createResearchBlackboard({
     rootQuery: 'Find the evidence',
@@ -590,6 +596,61 @@ it('retains the latest reasoning at word boundaries, including after a very larg
   assert.ok(passes?.every(({ truncated }) => truncated))
 })
 
+it('coalesces 200 lead deltas per second, shares untouched branches and flushes before tools', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const initial = makeThread()
+  initial.messages.push({ id: 'old', role: 'user', kind: 'initial', content: 'Start', createdAt })
+  initial.blackboard.learnings.push({ ...firstLearning, sourceNodeId: '0' })
+  initial.reports.push({
+    id: 'existing',
+    version: 1,
+    title: 'Earlier report',
+    markdown: '# Earlier report',
+    headings: ['Earlier report'],
+    citationCount: 0,
+    citedIndices: [],
+    createdAt,
+  })
+  const { controller, states, checkpoints } = setup(initial, [
+    async function* () {
+      const first = states.at(-1)!
+      freezeSnapshot(first)
+      const start = states.length
+      for (let index = 0; index < 100; index++) {
+        yield { type: 'text-delta', delta: 't' }
+        yield { type: 'reasoning-delta', delta: 'r' }
+        t.mock.timers.tick(10)
+        if (index === 4) freezeSnapshot(states.at(-1)!)
+      }
+      assert.equal(states.length - start, 20)
+      const firstFrame = states[start]!
+      const lastFrame = states.at(-1)!
+      assert.notEqual(firstFrame.messages, lastFrame.messages)
+      for (const frame of [firstFrame, lastFrame]) {
+        assert.equal(frame.messages[0], first.messages[0])
+        assert.equal(frame.blackboard.learnings, first.blackboard.learnings)
+        assert.equal(frame.reports, first.reports)
+        assert.equal(frame.graph, first.graph)
+      }
+
+      yield { type: 'text-delta', delta: ' tail' }
+      assert.equal(states.at(-1), lastFrame)
+      yield { type: 'tool-call', toolCall: search('live-tool', 'search') }
+      const assistant = states.at(-1)?.messages.at(-1)
+      assert.ok(assistant?.role === 'assistant')
+      assert.deepEqual(assistant.parts[0], { type: 'text', markdown: `${'t'.repeat(100)} tail` })
+      assert.equal(assistant.parts.at(-1)?.type, 'tool_call')
+
+      yield complete([], `${'t'.repeat(100)} tail`)
+    },
+  ])
+  await controller.sendMessage('Continue')
+  assert.deepEqual(checkpoints.at(-1), controller.getThread())
+  const finished = states.length
+  t.mock.timers.tick(50)
+  assert.equal(states.length, finished)
+})
+
 it('retains live pass facts and actual query history when the final worker outcome arrives', async () => {
   const target = { url, question: 'What does the report verify?', status: 'reading' } as const
   const { controller, checkpoints, states } = setup(
@@ -615,6 +676,7 @@ it('retains live pass facts and actual query history when the final worker outco
         },
       }
       yield { type: 'reading_source', nodeId, passId: '1', urls: [url], targets: [target] }
+      freezeSnapshot(states.at(-1)!)
       yield {
         type: 'read_target_complete',
         nodeId,

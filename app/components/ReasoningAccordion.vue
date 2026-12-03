@@ -6,6 +6,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
   import { extractReasoningPreview } from '~/utils/reasoning-preview'
 
   const STREAM_THROTTLE_MS = 60
+  const EXPANDED_STREAM_THROTTLE_MS = 120
   const STICKY_BOTTOM_THRESHOLD_PX = 24
   const LEGACY_TRUNCATION_SUFFIX = '\n[Truncated]'
 
@@ -25,6 +26,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
   const stickToBottom = ref(true)
 
   let throttleTimer: ReturnType<typeof setTimeout> | null = null
+  let waitingOnExpandedAppend = false
   let scrollRafId: number | null = null
 
   function clearThrottleTimer() {
@@ -32,6 +34,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       clearTimeout(throttleTimer)
       throttleTimer = null
     }
+    waitingOnExpandedAppend = false
   }
 
   function flushRenderedText() {
@@ -62,10 +65,12 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
         return
       }
       if (throttleTimer === null) {
-        throttleTimer = setTimeout(() => {
-          throttleTimer = null
-          renderedText.value = modelValue.value ?? ''
-        }, STREAM_THROTTLE_MS)
+        waitingOnExpandedAppend =
+          isOpen.value &&
+          value.length > renderedText.value.length &&
+          value.startsWith(renderedText.value)
+        const delay = waitingOnExpandedAppend ? EXPANDED_STREAM_THROTTLE_MS : STREAM_THROTTLE_MS
+        throttleTimer = setTimeout(flushRenderedText, delay)
       }
     },
     { flush: 'post' },
@@ -118,6 +123,8 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       nextTick(() => {
         if (props.loading) scheduleScrollToBottom()
       })
+    } else if (waitingOnExpandedAppend) {
+      flushRenderedText()
     }
   }
 
@@ -180,7 +187,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       tabindex="0"
       role="region"
       :aria-label="label || (loading ? $t('modelThinking') : $t('modelThinkingComplete'))"
-      class="max-h-96 overflow-y-auto border-l border-[var(--ws-border-strong)] bg-[var(--ws-surface-subtle)]/40 py-1.5 pl-3 focus-visible:outline focus-visible:outline-[var(--ws-border-strong)]"
+      class="max-h-96 overflow-y-auto border-l border-[var(--ws-border-strong)] bg-[var(--ws-surface-subtle)]/40 py-1.5 pl-3 [contain:content] focus-visible:outline focus-visible:outline-[var(--ws-border-strong)]"
       @scroll.passive="handleExpandedScroll"
     >
       <p v-if="truncated || hasLegacyMarker" class="mb-1.5 text-xs text-[var(--ws-ink-muted)]">

@@ -5,9 +5,10 @@ import { RecursiveCharacterTextSplitter } from '~~/lib/ai/text-splitter'
 import { DEFAULT_AI_CONTEXT_SIZE } from '~~/shared/utils/ai-model'
 
 const MinChunkSize = 140
-const encoder = new Tiktoken(o200kBase)
+let encoder: Tiktoken | undefined
+const getEncoder = () => (encoder ??= new Tiktoken(o200kBase))
 
-export const countTokens = (text: string) => encoder.encode(text).length
+export const countTokens = (text: string) => getEncoder().encode(text).length
 
 /**
  * Prompt tokens available after reserving output and message framing. Reasoning models
@@ -36,7 +37,7 @@ export function trimPrompt(prompt: string, contextSize?: number) {
     contextSize = DEFAULT_AI_CONTEXT_SIZE
   }
 
-  const length = encoder.encode(prompt).length
+  const length = countTokens(prompt)
   if (length <= contextSize) {
     return prompt
   }

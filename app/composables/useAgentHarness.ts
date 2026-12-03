@@ -1,5 +1,5 @@
 import { computed, shallowReactive, type ComputedRef } from 'vue'
-import { createAgentLoop, type AgentLoopController } from '~~/lib/agent/loop'
+import type { AgentLoopController } from '~~/lib/agent/loop'
 import type { AgentTransport } from '~~/lib/agent/transport'
 import { isExcludedSource, searchPlanKey } from '~~/lib/core/research-blackboard'
 import type {
@@ -13,7 +13,7 @@ import type {
 import { isAiApiKeyRequired } from '~~/shared/utils/ai-model'
 import { createRuntimeId } from '~~/shared/utils/id'
 import { normalizeReadableUrl } from '~~/shared/utils/source-url'
-import { useAgentTransport } from '~/composables/useAgentTransport'
+import { useAccessPassword } from '~/composables/useAccessPassword'
 import { useThreadsStore } from '~/stores/threads'
 import { prepareResumeContext } from '~/utils/thread-migration'
 
@@ -66,8 +66,9 @@ export interface AgentHarness {
 
 type ThreadStore = ReturnType<typeof useThreadsStore>
 type Clarification = Extract<AssistantMessagePart, { type: 'clarification' }>
-type RunningThread = { controller: AgentLoopController; commands: number }
+type RunningThread = { controller: AgentLoopController; commands: number; flushReport: () => void }
 const SKIP_CLARIFICATION = 'Skip clarification and continue with the existing research request.'
+const REPORT_PUBLISH_INTERVAL_MS = 50
 
 export function readClarificationReply(
   clarification: Clarification,
@@ -121,7 +122,11 @@ const workspaces = new WeakMap<
   }
 >()
 
-function collectAuditedSources(thread: ResearchThread): AuditedSourceItem[] {
+function collectAuditedSources(
+  discoveredSources: ResearchThread['blackboard']['discoveredSources'],
+  learnings: ResearchThread['blackboard']['learnings'],
+  nodes: ResearchGraphNode[],
+): AuditedSourceItem[] {
   const sources = new Map<string, AuditedSourceItem>()
   function getSource(url: string, nodeId: string, title?: string, publishedAt?: string) {
     const normalized = normalizeReadableUrl(url)
@@ -144,22 +149,21 @@ function collectAuditedSources(thread: ResearchThread): AuditedSourceItem[] {
     if (!source.sourceNodeIds.includes(nodeId)) source.sourceNodeIds.push(nodeId)
     return source
   }
-  for (const { url, sourceNodeId, title, publishedAt, read } of thread.blackboard
-    .discoveredSources) {
+  for (const { url, sourceNodeId, title, publishedAt, read } of discoveredSources) {
     const source = getSource(url, sourceNodeId, title, publishedAt)
     if (source && read) source.readStatus = 'full_page'
   }
-  for (const node of thread.graph.nodes) {
+  for (const node of nodes) {
     for (const { url, title, publishedAt, sourceType } of node.discoveredSources ?? []) {
       const source = getSource(url, node.id, title, publishedAt)
       if (source && sourceType === 'page') source.readStatus = 'full_page'
     }
     for (const index of node.learningIndices) {
-      const learning = thread.blackboard.learnings[index - 1]
+      const learning = learnings[index - 1]
       if (learning) getSource(learning.url, node.id, learning.title)
     }
   }
-  for (const [index, learning] of thread.blackboard.learnings.entries()) {
+  for (const [index, learning] of learnings.entries()) {
     const source = getSource(learning.url, learning.sourceNodeId, learning.title)
     if (!source) continue
     if (learning.evidence) {
@@ -236,9 +240,30 @@ function transportWithRetry(transport: AgentTransport, toolCall: AgentToolCall):
 
 export function useAgentHarness(notifyWarning?: (message: string) => void): AgentHarness {
   const store = useThreadsStore()
-  const transport = useAgentTransport()
+  const runtimeConfig = useRuntimeConfig()
   const configStore = useConfigStore()
   const { locale, t, te } = useI18n()
+  const transportContext = runtimeConfig.public.serverMode
+    ? {
+        access: useAccessPassword(),
+        accessDeniedMessage: () => t('accessPassword.denied'),
+        searchProvider: configStore.config.webSearch.provider,
+      }
+    : { nuxt: useNuxtApp() }
+  let agentRuntime: ReturnType<typeof loadRuntime> | undefined
+
+  async function loadRuntime() {
+    // Nuxt prefetches the page's direct dynamic imports. Keep the loop and its
+    // tokenizer behind the transport entry so they wait for an actual run.
+    const { createWorkspaceAgentTransport, loadAgentLoop } =
+      await import('~/composables/useAgentTransport')
+    const { createAgentLoop } = await loadAgentLoop()
+    return {
+      createAgentLoop,
+      transport: createWorkspaceAgentTransport(runtimeConfig, configStore, transportContext),
+    }
+  }
+
   let runtime = workspaces.get(store)
   if (!runtime) {
     runtime = {
@@ -262,9 +287,15 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
     verifiedLearnings:
       activeThread.value?.blackboard.learnings.filter(({ evidence }) => evidence).length ?? 0,
   }))
-  const auditedSources = computed(() =>
-    activeThread.value ? collectAuditedSources(activeThread.value) : [],
-  )
+  const discoveredSources = computed(() => activeThread.value?.blackboard.discoveredSources)
+  const learnings = computed(() => activeThread.value?.blackboard.learnings)
+  const graphNodes = computed(() => activeThread.value?.graph.nodes)
+  const auditedSources = computed(() => {
+    const sources = discoveredSources.value
+    const findings = learnings.value
+    const nodes = graphNodes.value
+    return sources && findings && nodes ? collectAuditedSources(sources, findings, nodes) : []
+  })
   const streamingReportMarkdown = computed(
     () => reportDrafts.get(store.activeThreadId ?? '')?.markdown ?? '',
   )
@@ -303,8 +334,33 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
     }
     if (stored.status === 'running') return
     if (!canRun()) return
+    agentRuntime ??= loadRuntime().catch((error: unknown) => {
+      agentRuntime = undefined
+      throw error
+    })
+    const { createAgentLoop, transport } = await agentRuntime
     const capabilities = transport.getCapabilities()
     const { config } = configStore
+    let pendingReport:
+      | {
+          callId: string
+          deltas: string[]
+          timer: ReturnType<typeof setTimeout>
+        }
+      | undefined
+
+    function flushReport() {
+      if (!pendingReport) return
+      const { callId, deltas, timer } = pendingReport
+      pendingReport = undefined
+      clearTimeout(timer)
+      const previous = reportDrafts.get(thread.id)
+      reportDrafts.set(thread.id, {
+        callId,
+        markdown: (previous?.callId === callId ? previous.markdown : '') + deltas.join(''),
+      })
+    }
+
     const controller = createAgentLoop(
       thread,
       retry ? transportWithRetry(transport, retry) : transport,
@@ -319,10 +375,28 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
       },
       {
         onStateChange(snapshot) {
-          store.publishThread({
-            ...snapshot,
-            title: snapshot.title || snapshot.blackboard.rootQuery.trim().slice(0, 80),
-          })
+          if (
+            pendingReport &&
+            (snapshot.status !== 'running' ||
+              snapshot.messages.some(
+                (message) =>
+                  message.role === 'assistant' &&
+                  message.parts.some(
+                    (part) =>
+                      part.type === 'tool_call' &&
+                      part.callId === pendingReport?.callId &&
+                      part.status !== 'running',
+                  ),
+              ))
+          )
+            flushReport()
+          store.publishThread(
+            {
+              ...snapshot,
+              title: snapshot.title || snapshot.blackboard.rootQuery.trim().slice(0, 80),
+            },
+            true,
+          )
           const draft = reportDrafts.get(thread.id)
           if (
             draft &&
@@ -333,16 +407,27 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
         },
         onCheckpoint: store.checkpointThread,
         onToolEvent(callId, event) {
-          if (event.type !== 'report_delta') return
-          const previous = reportDrafts.get(thread.id)
-          reportDrafts.set(thread.id, {
-            callId,
-            markdown: (previous?.callId === callId ? previous.markdown : '') + event.delta,
-          })
+          if (event.type === 'report_delta') {
+            if (pendingReport && pendingReport.callId !== callId) flushReport()
+            pendingReport ??= {
+              callId,
+              deltas: [],
+              timer: setTimeout(flushReport, REPORT_PUBLISH_INTERVAL_MS),
+            }
+            pendingReport.deltas.push(event.delta)
+          } else if (
+            pendingReport?.callId === callId &&
+            (event.type === 'report_complete' || event.type === 'worker_error')
+          )
+            flushReport()
         },
       },
     )
-    if (!(await store.beginThreadRun(thread.id, () => controller.stop()))) {
+    const acquired = await store.beginThreadRun(thread.id, () => {
+      flushReport()
+      controller.stop()
+    })
+    if (!acquired) {
       const running = runs.get(thread.id)
       if (running && !retry) await runCommand(thread.id, running, action)
       return
@@ -351,7 +436,7 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
       store.endThreadRun(thread.id)
       return
     }
-    const running = { controller, commands: 0 }
+    const running = { controller, commands: 0, flushReport }
     runs.set(thread.id, running)
     await runCommand(thread.id, running, action)
   }
@@ -367,6 +452,7 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
     } finally {
       running.commands--
       if (!running.commands) {
+        running.flushReport()
         runs.delete(threadId)
         reportDrafts.delete(threadId)
         store.endThreadRun(threadId)
@@ -475,6 +561,7 @@ export function useAgentHarness(notifyWarning?: (message: string) => void): Agen
         if (!queue.some(({ id }) => id === queueItemId)) return
         if (queue[0]?.id !== queueItemId) loop.reorderSteering([queueItemId])
       }
+      runs.get(thread.id)?.flushReport()
       await loop.interruptAndSteer(queueItemId)
     })
   }

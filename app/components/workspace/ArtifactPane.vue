@@ -60,7 +60,12 @@
   const reportByUrl = shallowRef<ReadonlyMap<string, { count: number; firstIndex: number }>>(
     new Map(),
   )
+  const REPORT_CITATION_INTERVAL_MS = 250
   let reportBody: HTMLElement | null = null
+  let reportScanTimer: ReturnType<typeof setTimeout> | undefined
+  let lastReportScan = -Infinity
+  let reportIndexDirty = false
+  let indexedWhileStreaming = false
   const graphView = useTemplateRef<InstanceType<typeof GraphView>>('graphView')
   const graphVisited = ref(props.activeTab === 'graph')
   watch(
@@ -77,10 +82,27 @@
   )
 
   function onReportBodyReady(root: HTMLElement | null) {
+    const changedRoot = root !== reportBody
     reportBody = root
+    reportIndexDirty = true
+    const remaining = REPORT_CITATION_INTERVAL_MS - (performance.now() - lastReportScan)
+    if (changedRoot || !root || !props.streaming || remaining <= 0) {
+      refreshReportIndex()
+    } else {
+      reportScanTimer ??= setTimeout(refreshReportIndex, remaining)
+    }
+  }
+
+  function refreshReportIndex() {
+    clearTimeout(reportScanTimer)
+    reportScanTimer = undefined
+    lastReportScan = performance.now()
+    reportIndexDirty = false
+    indexedWhileStreaming = Boolean(props.streaming)
     const byIndex = new Map<number, number>()
     const byUrl = new Map<string, { count: number; firstIndex: number }>()
-    for (const link of root?.querySelectorAll('.citation-ref[data-citation-index] > a') ?? []) {
+    for (const link of reportBody?.querySelectorAll('.citation-ref[data-citation-index] > a') ??
+      []) {
       const citation = readCitationAnchor(link, props.learnings)
       if (!citation) continue
       const { index, learning } = citation
@@ -95,7 +117,28 @@
     reportByUrl.value = byUrl
   }
 
+  watch(
+    () => props.streaming,
+    async (streaming) => {
+      if (streaming) return
+      // Let ReportView publish the final DOM first; don't repeat its unthrottled scan.
+      await nextTick()
+      if (!props.streaming && reportBody && (reportIndexDirty || indexedWhileStreaming))
+        refreshReportIndex()
+    },
+    { flush: 'post' },
+  )
+  watch(
+    [() => props.activeTab, () => props.evidenceOpen],
+    ([tab, evidenceOpen]) => {
+      if (reportIndexDirty && (tab === 'sources' || evidenceOpen)) refreshReportIndex()
+    },
+    { flush: 'post' },
+  )
+  onBeforeUnmount(() => clearTimeout(reportScanTimer))
+
   async function locateReportCitation(target: ReportCitationTarget) {
+    if (reportIndexDirty) refreshReportIndex()
     const learningIndex =
       'learningIndex' in target
         ? target.learningIndex

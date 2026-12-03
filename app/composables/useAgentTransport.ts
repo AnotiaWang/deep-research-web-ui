@@ -1,9 +1,8 @@
-import { projectAgentBlackboardContext } from '~~/lib/agent/prompts'
-import { createLocalAgentTransport, type AgentTransport } from '~~/lib/agent/transport'
+import type { AgentTransport } from '~~/lib/agent/transport'
 import { normalizeConcurrencyLimit } from '~~/lib/core/rate-limit'
 import type { AgentToolProgressEvent, BlackboardBudget } from '~~/shared/types/agent-thread'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
-import { OperationTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
+import { abortable, OperationTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
 import {
   agentApiLimits,
   projectAgentHistory,
@@ -121,6 +120,10 @@ export function createServerAgentTransport(
     getCapabilities: () => options.capabilities,
     runTurn({ signal, ...body }) {
       return withTimeout(options.turnTimeoutMs, signal, async function* (combinedSignal) {
+        const { projectAgentBlackboardContext } = await abortable(
+          import('~~/lib/agent/prompts'),
+          combinedSignal,
+        )
         const { currentPlan, activeReportSummary, availability } = body
         for await (const event of post<AgentTurnSSEEvent>(
           '/api/agent/turn',
@@ -191,18 +194,28 @@ export function createServerAgentTransport(
   }
 }
 
-export function useAgentTransport(): WorkspaceAgentTransport {
-  const runtime = useRuntimeConfig()
-  const configStore = useConfigStore()
+export function loadAgentLoop() {
+  return import('~~/lib/agent/loop')
+}
+
+export function createWorkspaceAgentTransport(
+  runtime: ReturnType<typeof useRuntimeConfig>,
+  configStore: ReturnType<typeof useConfigStore>,
+  context:
+    | {
+        access: ReturnType<typeof useAccessPassword>
+        accessDeniedMessage: () => string
+        searchProvider: ConfigWebSearchProvider
+      }
+    | { nuxt: ReturnType<typeof useNuxtApp> },
+): WorkspaceAgentTransport {
   const publicConfig = runtime.public
   const timeouts = {
     turnTimeoutMs: Number(publicConfig.agentTurnTimeoutMs),
     toolTimeoutMs: Number(publicConfig.agentToolTimeoutMs),
   }
-  if (publicConfig.serverMode) {
-    const access = useAccessPassword()
-    const { t } = useI18n()
-    const searchProvider = configStore.config.webSearch.provider
+  if ('access' in context) {
+    const { access, accessDeniedMessage, searchProvider } = context
     return createServerAgentTransport({
       ...timeouts,
       capabilities: {
@@ -213,21 +226,29 @@ export function useAgentTransport(): WorkspaceAgentTransport {
       baseURL: runtime.app.baseURL,
       headers: access.headers,
       onUnauthorized: () => (access.promptOpen.value = true),
-      accessDeniedMessage: () => t('accessPassword.denied'),
+      accessDeniedMessage,
     })
   }
 
-  const nuxt = useNuxtApp()
+  const { nuxt } = context
   // Reuse the provider's own search limiter across threads until its settings change.
   const search = computed(
     () => nuxt.runWithContext(useWebSearch) as ReturnType<typeof useWebSearch>,
   )
-  const local = computed(() =>
-    createLocalAgentTransport({
+  const local = computed(() => {
+    const options = {
       aiConfig: { ...configStore.config.ai, apiBase: configStore.aiApiBase },
       webSearchFunction: search.value,
-    }),
-  )
+    }
+    let transport: AgentTransport | undefined
+    return (create: typeof import('~~/lib/agent/transport').createLocalAgentTransport) =>
+      (transport ??= create(options))
+  })
+  async function loadLocal(signal: AbortSignal) {
+    const getTransport = local.value
+    const { createLocalAgentTransport } = await abortable(import('~~/lib/agent/transport'), signal)
+    return getTransport(createLocalAgentTransport)
+  }
   return {
     mode: 'client',
     getCapabilities() {
@@ -239,14 +260,14 @@ export function useAgentTransport(): WorkspaceAgentTransport {
       }
     },
     runTurn(request) {
-      return withTimeout(timeouts.turnTimeoutMs, request.signal, (signal) =>
-        local.value.runTurn({ ...request, signal }),
-      )
+      return withTimeout(timeouts.turnTimeoutMs, request.signal, async function* (signal) {
+        yield* (await loadLocal(signal)).runTurn({ ...request, signal })
+      })
     },
     runTool(request) {
-      return withTimeout(timeouts.toolTimeoutMs, request.signal, (signal) =>
-        local.value.runTool({ ...request, signal }),
-      )
+      return withTimeout(timeouts.toolTimeoutMs, request.signal, async function* (signal) {
+        yield* (await loadLocal(signal)).runTool({ ...request, signal })
+      })
     },
   }
 }

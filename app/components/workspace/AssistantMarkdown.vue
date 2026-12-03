@@ -2,21 +2,35 @@
   import { splitMixedMarkdownAndSpecs } from '~~/shared/genui/index'
   import type { ResearchLearning } from '~~/shared/types/research-session'
   import GenUIRenderer from '~/components/genui/GenUIRenderer.vue'
-  import { getCitationIndex, renderSafeMarkdown } from '~/utils/markdown'
+  import { getCitationIndex, learningsSignature, renderSafeMarkdown } from '~/utils/markdown'
 
   const props = defineProps<{
     markdown: string
     learnings: ReadonlyArray<ResearchLearning>
+    citationSignature?: string
     streaming?: boolean
   }>()
   const emit = defineEmits<{ 'inspect-citation': [learningIndex: number] }>()
-  const segments = computed(() =>
-    splitMixedMarkdownAndSpecs(props.markdown, { streaming: props.streaming }).map((segment) =>
+  const signature = computed(() => props.citationSignature ?? learningsSignature(props.learnings))
+  const parsed = computed(() =>
+    splitMixedMarkdownAndSpecs(props.markdown, { streaming: props.streaming }),
+  )
+  const rendered = computed((previous?: ReturnType<typeof renderSegments>) => {
+    const input = parsed.value
+    const currentSignature = signature.value
+    if (previous?.input === input && previous.signature === currentSignature) return previous
+    return renderSegments(input, currentSignature)
+  })
+  const segments = computed(() => rendered.value.segments)
+
+  function renderSegments(input: typeof parsed.value, currentSignature: string) {
+    const segments = input.map((segment) =>
       segment.type === 'markdown'
         ? { ...segment, html: renderSafeMarkdown(segment.markdown, props.learnings) }
         : segment,
-    ),
-  )
+    )
+    return { input, signature: currentSignature, segments }
+  }
 
   function onClick(event: MouseEvent) {
     const index = getCitationIndex(event, props.learnings)

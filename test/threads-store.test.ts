@@ -235,6 +235,39 @@ it('persists and broadcasts a rename, retaining the local owner’s title on str
   )
 })
 
+it('reuses other thread summaries during streaming and reorders on updatedAt changes', async (t) => {
+  browser(t)
+  const store = tab(t)
+  const first = await store.createThread()
+  const second = await store.createThread()
+  // Give the two entries identical sort keys to exercise the original stable ordering.
+  store.publishThread({ ...second, updatedAt: first.updatedAt })
+  const initial = store.threads
+  assert.deepEqual(
+    initial.map(({ id }) => id),
+    [first.id, second.id],
+  )
+  assert.equal(await store.beginThreadRun(first.id, () => {}), true)
+  const live = {
+    ...first,
+    status: 'running' as const,
+    blackboard: { ...first.blackboard, rootQuery: 'Searchable first' },
+  }
+  store.publishThread(live, true)
+  assert.equal(store.threads[0]?.searchIndex, 'searchable first')
+  assert.equal(store.threads[1], initial[1])
+  assert.equal(store.threads[0]?.status, 'running')
+  const terminal = { ...live, status: 'completed' as const, updatedAt: '2000-01-01T00:00:00.000Z' }
+  store.publishThread(terminal, true)
+  await store.checkpointThread(terminal)
+  store.endThreadRun(first.id)
+  assert.deepEqual(
+    store.threads.map(({ id }) => id),
+    [second.id, first.id],
+  )
+  assert.equal(store.threads[0], initial[1])
+})
+
 it('captures a pre-eviction backup and protects running threads at the 100-thread limit', async (t) => {
   browser(t)
   const store = tab(t)
