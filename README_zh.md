@@ -48,7 +48,7 @@
 
 [Railway](https://railway.com) 使用 `anotia/deepfolio:latest` 启动单个无状态服务，自带 HTTPS 域名和健康检查，默认使用客户端模式。要切换到服务端模式，在服务中添加相应的[环境变量](#环境变量配置)。
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/deep-research-web-ui)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/deepfolio)
 
 ### 使用 Docker 部署服务端模式
 

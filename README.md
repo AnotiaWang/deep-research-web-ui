@@ -48,7 +48,7 @@ Use **Client Mode** for static hosting and personal API keys. Use **Server Mode*
 
 [Railway](https://railway.com) runs `anotia/deepfolio:latest` as a single stateless service with an HTTPS domain and health check. It starts in Client Mode. To enable Server Mode, set the [environment variables](#environment-variables) on the service.
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/deep-research-web-ui)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/deepfolio)
 
 ### Server Mode with Docker
 
