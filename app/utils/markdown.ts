@@ -35,7 +35,17 @@ const allowedTags = [
   'ul',
 ]
 
-const allowedAttributes = ['class', 'colspan', 'href', 'rel', 'rowspan', 'start', 'target', 'title']
+const allowedAttributes = [
+  'class',
+  'colspan',
+  'data-citation-index',
+  'href',
+  'rel',
+  'rowspan',
+  'start',
+  'target',
+  'title',
+]
 
 export function toSafeHttpUrl(value: string) {
   try {
@@ -62,9 +72,16 @@ export function escapeHtml(value: string) {
 
 export function createCitationHtml(label: string, url: string, title: string) {
   const safeUrl = toSafeHttpUrl(url)
-  if (!safeUrl) return label
+  const index = parseCitationIndex(label.match(/^\[(\d+)\]$/)?.[1])
+  if (!safeUrl || index === undefined) return escapeHtml(label)
 
-  return `<sup class="citation-ref"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(label)}</a></sup>`
+  return `<sup class="citation-ref" data-citation-index="${index}"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(label)}</a></sup>`
+}
+
+export function parseCitationIndex(value: string | null | undefined) {
+  if (!value || !/^\d+$/.test(value)) return
+  const index = Number(value)
+  if (Number.isSafeInteger(index) && index > 0) return index
 }
 
 export function appendReportSources(
@@ -94,16 +111,28 @@ export function appendReportSources(
   return `${markdown.trimEnd()}\n\n## ${heading}\n\n${lines.join('\n')}`
 }
 
-export function getCitationIndex(event: MouseEvent, learnings: ReadonlyArray<ResearchLearning>) {
-  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-  const anchor = event.target instanceof Element && event.target.closest('.citation-ref a')
+export function readCitationAnchor(target: Element, learnings: ReadonlyArray<ResearchLearning>) {
+  const anchor = target.closest<HTMLAnchorElement>('sup.citation-ref[data-citation-index] > a')
   if (!anchor) return
 
-  const index = Number(anchor.textContent?.match(/^\[(\d+)\]$/)?.[1])
-  if (!Number.isSafeInteger(index) || index < 1 || !learnings[index - 1]) return
+  const index = parseCitationIndex(anchor.parentElement?.getAttribute('data-citation-index'))
+  if (
+    index === undefined ||
+    parseCitationIndex(anchor.textContent?.match(/^\[(\d+)\]$/)?.[1]) !== index
+  )
+    return
+  const learning = learnings[index - 1]
+  if (!learning || toSafeHttpUrl(learning.url) !== anchor.href) return
+  return { anchor, index, learning }
+}
 
+export function getCitationIndex(event: MouseEvent, learnings: ReadonlyArray<ResearchLearning>) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  if (!(event.target instanceof Element)) return
+  const citation = readCitationAnchor(event.target, learnings)
+  if (!citation) return
   event.preventDefault()
-  return index
+  return citation.index
 }
 
 export function renderSafeMarkdown(
@@ -129,7 +158,8 @@ export function renderSafeMarkdown(
       const html = renderText.call(this, token)
       if (insideLink || token.type !== 'text' || token.tokens || token.escaped) return html
       return html.replace(/\[(\d+)\]/g, (label, number) => {
-        const learning = learnings[Number(number) - 1]
+        const index = parseCitationIndex(number)
+        const learning = index === undefined ? undefined : learnings[index - 1]
         return learning
           ? createCitationHtml(label, learning.url, learning.title || learning.url)
           : label
@@ -160,6 +190,12 @@ export function renderSafeMarkdown(
     anchor.href = safeUrl
     anchor.target = '_blank'
     anchor.rel = 'noopener noreferrer'
+  })
+  template.content.querySelectorAll('[data-citation-index]').forEach((reference) => {
+    const link = reference.querySelector(':scope > a')
+    if (!link || !readCitationAnchor(link, learnings)) {
+      reference.removeAttribute('data-citation-index')
+    }
   })
 
   return template.innerHTML

@@ -10,6 +10,7 @@
   type Sort = NonNullable<GenUIProps<'DataTable'>['defaultSort']>
 
   const { locale, t } = useI18n()
+  const scrolled = ref(false)
   const collator = computed(
     () => new Intl.Collator(locale.value, { numeric: true, sensitivity: 'base' }),
   )
@@ -90,6 +91,10 @@
     selectedSort.value =
       direction === 'asc' ? null : { key, direction: direction === 'desc' ? 'asc' : 'desc' }
   }
+
+  function trackScroll(event: Event) {
+    scrolled.value = Math.abs((event.currentTarget as HTMLElement).scrollLeft) > 1
+  }
 </script>
 
 <template>
@@ -108,7 +113,11 @@
       </div>
       <CitationBadges :citations="data.citations" />
     </header>
-    <div class="overflow-x-auto">
+    <div
+      class="ws-genui-table-scroll overflow-x-auto"
+      :data-scrolled="scrolled || undefined"
+      @scroll.passive="trackScroll"
+    >
       <table class="ws-genui-table w-full border-collapse text-[13px]">
         <caption v-if="data.title || data.caption" class="sr-only">{{
           [data.title, data.caption].filter(Boolean).join(' — ')
@@ -159,7 +168,10 @@
             v-for="{ row, index } in sortedRows"
             :key="index"
             class="transition-colors hover:bg-[var(--ws-surface-subtle)]/50"
-            :class="row.highlight && 'bg-[var(--ws-accent-verified-soft)]/50 font-medium'"
+            :class="
+              row.highlight &&
+              'ws-genui-table-highlight bg-[var(--ws-accent-verified-soft)]/50 font-medium'
+            "
           >
             <td
               v-for="(column, columnIndex) in columns"
@@ -186,3 +198,24 @@
     </div>
   </section>
 </template>
+
+<style scoped>
+  .ws-genui-table :is(th, td):first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--ws-genui-card);
+  }
+  .ws-genui-table th:first-child {
+    background: var(--ws-surface-subtle);
+  }
+  .ws-genui-table .ws-genui-table-highlight > td:first-child {
+    background: color-mix(in srgb, var(--ws-accent-verified-soft) 50%, var(--ws-genui-card));
+  }
+  .ws-genui-table tbody tr:hover > td:first-child {
+    background: color-mix(in srgb, var(--ws-surface-subtle) 50%, var(--ws-genui-card));
+  }
+  .ws-genui-table-scroll[data-scrolled] :is(th, td):first-child {
+    box-shadow: 5px 0 6px -6px var(--ws-ink-secondary);
+  }
+</style>

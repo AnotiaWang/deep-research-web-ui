@@ -45,6 +45,7 @@
   const ready = ref(false)
   let pendingFocus: string | undefined
   const autoFit = ref(true)
+  const reducedMotion = usePreferredReducedMotion()
   const selectedNode = computed(() =>
     props.graph.nodes.find(({ id }) => id === props.selectedNodeId),
   )
@@ -86,7 +87,11 @@
     if (viewportRef.value?.offsetHeight !== dimensions.value.height) return
     pendingFocus = undefined
     autoFit.value = false
-    await fitView({ nodes: [nodeId], maxZoom: 1.25, duration: 240 })
+    await fitView({
+      nodes: [nodeId],
+      maxZoom: 1.25,
+      duration: reducedMotion.value === 'reduce' ? 0 : 240,
+    })
   }
 
   async function fitGraph() {
@@ -113,9 +118,23 @@
     { flush: 'post' },
   )
   watch(() => dimensions.value.height, syncViewport)
+  watch(
+    () => selectedNode.value?.id,
+    (id) => {
+      if (id) void focusNode(id)
+      else pendingFocus = undefined
+    },
+    { immediate: true, flush: 'post' },
+  )
 
   function selectNode(nodeId: string) {
     emit('select-node', nodeId, nodesById.value.get(nodeId)?.toolCallId)
+    if (nodeId === props.selectedNodeId) void focusNode(nodeId)
+  }
+
+  function clearSelection() {
+    pendingFocus = undefined
+    emit('select-node', undefined)
   }
 
   defineExpose({ focusNode, fitGraph })
@@ -142,6 +161,7 @@
         :zoom-on-double-click="false"
         :zoom-on-pinch="!locked"
         @pane-ready="initializeViewport"
+        @pane-click="clearSelection"
         @nodes-initialized="syncViewport"
         @move="
           ({ event }) => {
@@ -218,7 +238,7 @@
       :node="selectedNode"
       :learnings="learnings"
       :disabled="isRunning"
-      @close="emit('select-node', undefined)"
+      @close="clearSelection"
       @retry-node="emit('retry-node', $event)"
       @ask-about-node="emit('ask-about-node', $event)"
       @inspect-citation="emit('inspect-citation', $event)"

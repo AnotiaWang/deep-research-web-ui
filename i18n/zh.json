@@ -521,7 +521,16 @@
       "revisedBadge": "v{version} 修订",
       "toggleHighlight": "高亮 {count} 处修订",
       "regeneratePrompt": "请基于当前线程中已核验的发现，重新撰写一版报告。",
-      "versionLabel": "报告版本"
+      "versionLabel": "报告版本",
+      "outline": "章节大纲",
+      "revisionSummary": "修订摘要",
+      "readMode": "阅读",
+      "comparePrevious": "对比上一版",
+      "diffAdded": "新增",
+      "diffBefore": "修改前",
+      "diffAfter": "修改后",
+      "diffRemoved": "已删除",
+      "diffNoChanges": "没有块级变化"
     },
     "evidence": {
       "previous": "上一条引用",
@@ -529,7 +538,12 @@
       "verifiedExcerpt": "原文逐字摘录 · 已核验匹配",
       "askFollowup": "针对此证据追问",
       "askPrefill": "关于报告中的引用 [{index}]（{title}）：",
-      "viewInSources": "在信源库查看"
+      "viewInSources": "在信源库查看",
+      "previewFullPage": "已精读",
+      "previewExcerpt": "摘录",
+      "previewNoExcerpt": "暂无原文摘录",
+      "viewFullEvidence": "查看完整证据",
+      "reportCitationCount": "报告正文引用了 {count} 处"
     },
     "graph": {
       "empty": "检索与精读路径将在此实时生长为探索图谱。",
@@ -549,13 +563,16 @@
       "filterVerified": "已核验",
       "filterFullPage": "全文已缓存",
       "filterExcerpt": "仅摘录",
+      "filterUnread": "未读",
       "statusFullPage": "全文已缓存",
       "statusExcerpt": "仅摘录",
       "statusUnread": "未读候选",
       "verifiedCount": "{count} 条已核验证据",
       "readFullPage": "精读全文",
+      "readQueued": "已加入队列",
+      "readInProgress": "精读中",
       "readUrlPrompt": "请精读以下来源的完整正文并补充核验证据：{title}（{url}）",
-      "searchPlaceholder": "按域名或标题筛选…",
+      "searchPlaceholder": "按域名、标题或 URL 路径筛选…",
       "noMatches": "没有符合筛选条件的信源。",
       "ask": "追问",
       "askPrefill": "关于来源「{title}」（{url}）："

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { useEventListener, useResizeObserver } from '@vueuse/core'
   import {
     degradeSpecsInMarkdown,
     GENUI_LIMITS,
@@ -10,11 +11,12 @@
   import GenUIRenderer from '~/components/genui/GenUIRenderer.vue'
   import {
     appendReportSources,
-    escapeHtml,
     getCitationIndex,
     renderSafeMarkdown,
     splitMarkdownBlocks,
   } from '~/utils/markdown'
+  import ReportDiffView from './ReportDiffView.vue'
+  import ReportOutline from './ReportOutline.vue'
 
   const props = defineProps<{
     reports: ReadonlyArray<ReportVersion>
@@ -27,6 +29,7 @@
   const emit = defineEmits<{
     'select-version': [reportId: string]
     'inspect-citation': [learningIndex: number]
+    'citation-body-ready': [root: HTMLElement | null]
     'request-regenerate': []
   }>()
 
@@ -35,11 +38,37 @@
   const activeReport = computed(
     () => props.reports.find(({ id }) => id === props.activeReportId) ?? props.reports.at(-1),
   )
+  const previousReport = computed(() => {
+    const version = activeReport.value?.version ?? 1
+    return props.reports.reduce<ReportVersion | undefined>(
+      (previous, report) =>
+        report.version < version && report.version > (previous?.version ?? 0) ? report : previous,
+      undefined,
+    )
+  })
+  const mode = ref<'read' | 'diff'>('read')
+  const comparing = computed(
+    () => mode.value === 'diff' && !props.streaming && !!previousReport.value,
+  )
+  const showSummary = computed(() => !props.streaming && (activeReport.value?.version ?? 1) > 1)
+  const scroller = useTemplateRef<HTMLElement>('scroller')
+  const article = useTemplateRef<HTMLElement>('article')
+  const following = ref(false)
+  const outlineId = useId()
+  const headings = shallowRef<{ id: string; level: number; label: string; element: HTMLElement }[]>(
+    [],
+  )
   const showRevisionHighlight = ref(true)
   const copied = ref(false)
-  const printing = ref(false)
   let copyTimer: ReturnType<typeof setTimeout> | undefined
-  onBeforeUnmount(() => clearTimeout(copyTimer))
+  let citationTimer: ReturnType<typeof setTimeout> | undefined
+  let highlightedCitation: HTMLElement | undefined
+
+  onBeforeUnmount(() => {
+    clearTimeout(copyTimer)
+    clearCitationHighlight()
+    emit('citation-body-ready', null)
+  })
 
   const showingDraft = computed(() => props.streaming && props.streamingMarkdown !== undefined)
   const markdown = computed(() =>
@@ -69,7 +98,8 @@
             return { id, segment, streaming: streaming && !segment.closed }
           }
         }
-        return { id, html: renderSafeMarkdown([token], props.learnings) }
+        const heading = token.type === 'heading' && (token.depth === 2 || token.depth === 3)
+        return { id, html: renderSafeMarkdown([token], props.learnings), heading }
       })
       .filter((block) => block !== undefined)
   })
@@ -78,16 +108,23 @@
     return [...new Set(indices)].filter((index) => index > 0 && props.learnings[index - 1])
   })
   const degradedMarkdown = computed(() => degradeSpecsInMarkdown(markdown.value))
-  const exportMarkdown = computed(() =>
-    appendReportSources(
-      degradedMarkdown.value,
-      citedIndices.value.flatMap((citationNumber) => {
-        const learning = props.learnings[citationNumber - 1]
-        return learning ? [{ url: learning.url, title: learning.title, citationNumber }] : []
-      }),
-      t('researchReport.sources'),
-    ),
+  const sourcesHeading = computed(() => t('researchReport.sources'))
+  const reportSources = computed(() =>
+    citedIndices.value.map((citationNumber) => {
+      const learning = props.learnings[citationNumber - 1]!
+      return { url: learning.url, title: learning.title, citationNumber }
+    }),
   )
+  const exportMarkdown = computed(() =>
+    appendReportSources(degradedMarkdown.value, reportSources.value, sourcesHeading.value),
+  )
+  const printSources = computed(() => {
+    if (!reportSources.value.length) return ''
+    const label = sourcesHeading.value
+    if (appendReportSources(markdown.value, reportSources.value, label) === markdown.value)
+      return ''
+    return renderSafeMarkdown(appendReportSources('', reportSources.value, label))
+  })
   const versionItems = computed(() =>
     [...props.reports].reverse().map((report) => ({
       value: report.id,
@@ -95,7 +132,104 @@
       description: report.patchSummary,
     })),
   )
-  const exportDisabled = computed(() => props.streaming || !markdown.value || printing.value)
+  const exportDisabled = computed(() => props.streaming || !markdown.value)
+
+  watch(
+    () => activeReport.value?.id,
+    () => {
+      mode.value = 'read'
+      clearCitationHighlight()
+    },
+  )
+  watch(
+    () => props.streaming,
+    (streaming) => {
+      const el = scroller.value
+      following.value =
+        !!streaming && (!el || el.scrollHeight - el.clientHeight - el.scrollTop <= 48)
+      if (streaming) mode.value = 'read'
+    },
+    { immediate: true },
+  )
+  watch(
+    [article, renderedBlocks, () => activeReport.value?.id, printSources],
+    ([root]) => {
+      headings.value = Array.from(
+        root?.querySelectorAll<HTMLElement>('[data-report-heading] > :is(h2, h3)') ?? [],
+        (element) => ({
+          id: element.parentElement!.dataset.reportHeading!,
+          level: element.tagName === 'H3' ? 3 : 2,
+          label: element.textContent?.trim() ?? '',
+          element,
+        }),
+      )
+      emit('citation-body-ready', root)
+      followBottom()
+    },
+    { flush: 'post' },
+  )
+  useResizeObserver([article, scroller], followBottom)
+  useEventListener('beforeprint', () => {
+    if (scroller.value?.clientHeight) article.value?.setAttribute('data-report-print', '')
+  })
+  useEventListener('afterprint', () => article.value?.removeAttribute('data-report-print'))
+
+  function followBottom() {
+    const el = scroller.value
+    if (el?.clientHeight && props.streaming && following.value) el.scrollTop = el.scrollHeight
+  }
+
+  function stopFollowing() {
+    if (props.streaming) following.value = false
+  }
+
+  function followAgain() {
+    following.value = true
+    followBottom()
+  }
+
+  function scrollToElement(element: HTMLElement, center = false) {
+    const el = scroller.value
+    if (!el?.clientHeight) return false
+    const target = element.getBoundingClientRect()
+    const offset = center ? Math.max(20, (el.clientHeight - target.height) / 2) : 24
+    el.scrollTo({
+      top: el.scrollTop + target.top - el.getBoundingClientRect().top - offset,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+    })
+    return true
+  }
+
+  function scrollToHeading(element: HTMLElement) {
+    stopFollowing()
+    scrollToElement(element)
+  }
+
+  function clearCitationHighlight() {
+    clearTimeout(citationTimer)
+    highlightedCitation?.removeAttribute('data-report-citation-highlight')
+    highlightedCitation = undefined
+  }
+
+  async function scrollToCitation(index: number): Promise<boolean> {
+    if (!Number.isSafeInteger(index) || index < 1) return false
+    const selector = `[data-citation-index="${index}"]`
+    if (!article.value?.querySelector(selector)) return false
+    stopFollowing()
+    mode.value = 'read'
+    await nextTick()
+    const target = article.value?.querySelector<HTMLElement>(selector)
+    if (!target || !scrollToElement(target, true)) return false
+    clearCitationHighlight()
+    highlightedCitation = target
+    target.setAttribute('data-report-citation-highlight', '')
+    citationTimer = setTimeout(clearCitationHighlight, 2000)
+    return true
+  }
+
+  defineExpose({ scrollToCitation })
 
   function formatDate(value: string) {
     const date = new Date(value)
@@ -115,7 +249,7 @@
 
   async function copyReport() {
     try {
-      await navigator.clipboard.writeText(degradedMarkdown.value)
+      await navigator.clipboard.writeText(exportMarkdown.value)
       copied.value = true
       clearTimeout(copyTimer)
       copyTimer = setTimeout(() => (copied.value = false), 1500)
@@ -143,39 +277,10 @@
     }
   }
 
-  async function printReport() {
-    printing.value = true
+  function printReport() {
     try {
-      const printable = renderSafeMarkdown(exportMarkdown.value)
-      const documentTitle =
-        props.threadTitle || activeReport.value?.title || t('workspace.tabs.report')
-      const { default: printJS } = await import('print-js')
-      printJS({
-        type: 'raw-html',
-        printable,
-        // print-js interpolates documentTitle into an iframe's HTML.
-        documentTitle: escapeHtml(documentTitle),
-        showModal: true,
-        style:
-          'body{font:15px/1.75 system-ui;color:#18181b;margin:1.5rem}h1,h2{font-family:Georgia,serif}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{padding:.35rem .6rem;border-bottom:1px solid rgba(24,24,27,.14)}',
-        onPrintDialogClose: () => {
-          printing.value = false
-        },
-        onIncompatibleBrowser: () => {
-          printing.value = false
-          toast.add({
-            title: t('researchReport.incompatibleBrowser'),
-            description: t('researchReport.incompatibleBrowserDescription'),
-            duration: 10000,
-          })
-        },
-        onError: () => {
-          printing.value = false
-          showExportFailure()
-        },
-      })
+      window.print()
     } catch {
-      printing.value = false
       showExportFailure()
     }
   }
@@ -208,7 +313,7 @@
           </template>
         </USelect>
         <UButton
-          v-if="revisedIds.size"
+          v-if="!comparing && revisedIds.size"
           variant="ghost"
           color="neutral"
           size="xs"
@@ -264,7 +369,6 @@
           variant="ghost"
           color="neutral"
           size="xs"
-          square
           icon="i-lucide-download"
           label="MD"
           :aria-label="$t('researchReport.exportMarkdown')"
@@ -276,51 +380,134 @@
           variant="ghost"
           color="neutral"
           size="xs"
-          square
           icon="i-lucide-printer"
           label="PDF"
           :aria-label="$t('researchReport.exportPdf')"
           :title="$t('researchReport.exportPdf')"
           :disabled="exportDisabled"
-          :loading="printing"
           @click="printReport"
         />
       </div>
     </div>
 
     <div
-      v-if="markdown || streaming"
-      class="ws-scroll-stable min-h-0 flex-1 overflow-auto px-6 py-8 sm:px-10"
+      v-if="showSummary && (previousReport || activeReport?.patchSummary)"
+      class="border-b border-[var(--ws-border)] px-3 py-2 text-xs sm:px-5"
     >
-      <ClientOnly>
-        <article
-          class="ws-prose-report prose prose-sm mx-auto max-w-[68ch] break-words dark:prose-invert"
-          @click="handleReportClick"
+      <div v-if="previousReport" class="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div
+          role="group"
+          :aria-label="$t('workspace.tabs.report')"
+          class="inline-flex items-center gap-0.5 rounded-md bg-[var(--ws-surface-subtle)] p-0.5"
         >
-          <div
-            v-for="block in renderedBlocks"
-            :key="block.id"
-            class="ws-report-block"
-            :class="showRevisionHighlight && revisedIds.has(block.id) && 'ws-report-block--revised'"
-          >
-            <GenUIRenderer
-              v-if="block.segment"
-              :spec="block.segment.spec"
-              :learnings="learnings"
-              surface="report"
-              :streaming="block.streaming"
-              :pending="block.segment.pending"
-              @inspect-citation="emit('inspect-citation', $event)"
-            />
-            <div v-else v-html="block.html" />
-          </div>
-          <span
-            v-if="streaming"
-            aria-hidden="true"
-            class="ws-dot-pulse ml-0.5 inline-block h-4 w-1.5 align-middle bg-[var(--ws-ink)]"
+          <UButton
+            size="xs"
+            color="neutral"
+            :variant="comparing ? 'ghost' : 'soft'"
+            :aria-pressed="!comparing"
+            :label="$t('workspace.report.readMode')"
+            @click="mode = 'read'"
           />
-        </article>
-      </ClientOnly>
+          <UButton
+            size="xs"
+            color="neutral"
+            :variant="comparing ? 'soft' : 'ghost'"
+            :aria-pressed="comparing"
+            :label="$t('workspace.report.comparePrevious')"
+            icon="i-lucide-diff"
+            @click="mode = 'diff'"
+          />
+        </div>
+        <span v-if="comparing" class="font-mono text-[var(--ws-ink-muted)]">
+          v{{ previousReport.version }} → v{{ activeReport?.version }}
+        </span>
+      </div>
+      <details
+        v-if="activeReport?.patchSummary"
+        :key="activeReport.id"
+        :class="previousReport && 'mt-1.5'"
+      >
+        <summary class="cursor-pointer font-medium text-[var(--ws-ink-secondary)]">{{
+          $t('workspace.report.revisionSummary')
+        }}</summary>
+        <p
+          class="mt-1 max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere text-[var(--ws-ink-secondary)]"
+          >{{ activeReport.patchSummary }}</p
+        >
+      </details>
+    </div>
+
+    <div v-if="markdown || streaming" class="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref="scroller"
+        class="ws-scroll-stable min-h-0 flex-1 overflow-auto px-6 py-8 sm:px-10"
+        @wheel.capture.passive="$event.deltaY < 0 && stopFollowing()"
+        @touchmove.capture.passive="stopFollowing"
+      >
+        <ClientOnly>
+          <ReportDiffView
+            v-if="comparing && previousReport"
+            :previous="previousReport.markdown"
+            :current="markdown"
+            :learnings="learnings"
+          />
+          <article
+            v-show="!comparing"
+            ref="article"
+            data-report-reading
+            :aria-label="activeReport?.title || threadTitle || $t('workspace.tabs.report')"
+            class="ws-prose-report prose prose-sm mx-auto max-w-[68ch] break-words dark:prose-invert"
+            @click="handleReportClick"
+          >
+            <div
+              v-for="block in renderedBlocks"
+              :key="block.id"
+              class="ws-report-block"
+              :class="
+                showRevisionHighlight && revisedIds.has(block.id) && 'ws-report-block--revised'
+              "
+            >
+              <GenUIRenderer
+                v-if="block.segment"
+                :spec="block.segment.spec"
+                :learnings="learnings"
+                surface="report"
+                :streaming="block.streaming"
+                :pending="block.segment.pending"
+                @inspect-citation="emit('inspect-citation', $event)"
+              />
+              <div
+                v-else
+                :data-report-heading="block.heading ? `${outlineId}-${block.id}` : undefined"
+                v-html="block.html"
+              />
+            </div>
+            <span
+              v-if="streaming"
+              aria-hidden="true"
+              class="ws-dot-pulse ml-0.5 inline-block h-4 w-1.5 align-middle bg-[var(--ws-ink)] print:hidden"
+            />
+            <div v-if="printSources" class="hidden print:block" v-html="printSources" />
+          </article>
+        </ClientOnly>
+      </div>
+      <ReportOutline
+        v-if="!comparing && headings.length >= 2"
+        :headings="headings"
+        :scroller="scroller"
+        :article="article"
+        @navigate="scrollToHeading"
+      />
+      <UButton
+        v-if="streaming && !following && article"
+        icon="i-lucide-arrow-down"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        class="absolute end-3 bottom-3 z-10 bg-[var(--ws-surface)] shadow-sm hover:text-[var(--ws-ink-secondary)]"
+        :label="$t('workspace.composer.scrollToBottom')"
+        @click="followAgain"
+      />
     </div>
     <div
       v-else

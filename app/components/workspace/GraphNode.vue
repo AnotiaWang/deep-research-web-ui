@@ -39,8 +39,12 @@
 <template>
   <button
     type="button"
-    class="pointer-events-auto block min-h-[56px] w-[220px] min-w-[160px] max-w-[240px] cursor-pointer rounded-lg border bg-[var(--ws-surface)] px-3 py-2 text-left transition-colors hover:border-[var(--ws-ink)]/40"
-    :class="selected ? 'border-[var(--ws-ink)]/40' : 'border-[var(--ws-border-strong)]'"
+    class="pointer-events-auto block min-h-[56px] w-[220px] min-w-[160px] max-w-[240px] cursor-pointer rounded-lg border bg-[var(--ws-surface)] px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--ws-ink)]"
+    :class="
+      selected
+        ? 'border-[var(--ws-accent-verified)] ring-2 ring-[var(--ws-accent-verified-soft)] ring-offset-1 ring-offset-[var(--ws-surface)]'
+        : 'border-[var(--ws-border-strong)] hover:border-[var(--ws-ink)]/40'
+    "
     :aria-pressed="selected ?? false"
     @click.stop="emit('select', node.id)"
   >

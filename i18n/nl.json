@@ -521,7 +521,16 @@
       "revisedBadge": "v{version} bijgewerkt",
       "toggleHighlight": "{count} wijziging markeren | {count} wijzigingen markeren",
       "regeneratePrompt": "Schrijf een nieuwe versie van het rapport op basis van de geverifieerde bevindingen in dit gesprek.",
-      "versionLabel": "Rapportversie"
+      "versionLabel": "Rapportversie",
+      "outline": "Rapportoverzicht",
+      "revisionSummary": "Samenvatting van wijzigingen",
+      "readMode": "Lezen",
+      "comparePrevious": "Vergelijken met vorige versie",
+      "diffAdded": "Toegevoegd",
+      "diffBefore": "Vóór wijziging",
+      "diffAfter": "Na wijziging",
+      "diffRemoved": "Verwijderd",
+      "diffNoChanges": "Geen wijzigingen op blokniveau"
     },
     "evidence": {
       "previous": "Vorige bronverwijzing",
@@ -529,7 +538,12 @@
       "verifiedExcerpt": "Letterlijk bronfragment · geverifieerd",
       "askFollowup": "Doorvragen over dit bewijs",
       "askPrefill": "Over bronverwijzing [{index}] ({title}):",
-      "viewInSources": "Bekijk in Bronnen"
+      "viewInSources": "Bekijk in Bronnen",
+      "previewFullPage": "Volledige pagina",
+      "previewExcerpt": "Fragment",
+      "previewNoExcerpt": "Geen fragment beschikbaar",
+      "viewFullEvidence": "Volledig bewijs bekijken",
+      "reportCitationCount": "{count} keer geciteerd in rapport"
     },
     "graph": {
       "empty": "Zoek- en leespaden groeien hier realtime uit tot een grafiek.",
@@ -549,13 +563,16 @@
       "filterVerified": "Geverifieerd",
       "filterFullPage": "Volledige pagina",
       "filterExcerpt": "Alleen fragment",
+      "filterUnread": "Ongelezen",
       "statusFullPage": "Volledige pagina",
       "statusExcerpt": "Alleen fragment",
       "statusUnread": "Ongelezen",
       "verifiedCount": "{count} geverifieerde bevindingen",
       "readFullPage": "Volledige pagina lezen",
+      "readQueued": "In leeswachtrij geplaatst",
+      "readInProgress": "Volledige pagina lezen",
       "readUrlPrompt": "Lees de volledige pagina van deze bron en extraheer geverifieerde bevindingen: {title} ({url})",
-      "searchPlaceholder": "Filter op domein of titel…",
+      "searchPlaceholder": "Filter op domein, titel of URL-pad…",
       "noMatches": "Geen bronnen komen overeen met deze filters.",
       "ask": "Doorvragen",
       "askPrefill": "Over de bron \"{title}\" ({url}): "

@@ -12,23 +12,32 @@
     sourceNodeIds: string[]
   }
 
+  export type SourceReadState = 'requesting' | 'queued' | 'reading'
+  export type ReportCitationTarget = { learningIndex: number } | { url: string }
+
   const props = defineProps<{
     sources: ReadonlyArray<AuditedSourceItem>
-    isRunning: boolean
+    readStates: ReadonlyMap<string, SourceReadState>
+    reportCitations: ReadonlyMap<string, { count: number }>
     selectedUrl?: string
   }>()
   const emit = defineEmits<{
     'read-source': [payload: { url: string; title?: string }]
     'inspect-citation': [learningIndex: number]
+    'locate-report-citation': [target: ReportCitationTarget]
     'ask-about-source': [payload: { url: string; title?: string }]
   }>()
 
-  const { d, t } = useI18n()
-  const filter = ref<'all' | 'verified' | 'full_page' | 'excerpt_only'>('all')
+  const { d } = useI18n()
+  const filter = ref<'all' | 'verified' | AuditedSourceItem['readStatus']>('all')
   const query = ref('')
+  const searchEnabled = computed(() => props.sources.length > 3)
   const selectedRow = shallowRef<HTMLElement | null>(null)
-  const filters = computed(
-    () =>
+  const unreadCount = computed(
+    () => props.sources.filter(({ readStatus }) => readStatus === 'unread').length,
+  )
+  const filters = computed(() =>
+    (
       [
         { id: 'all', label: 'filterAll', count: props.sources.length },
         {
@@ -46,8 +55,14 @@
           label: 'filterExcerpt',
           count: props.sources.filter(({ readStatus }) => readStatus === 'excerpt_only').length,
         },
-      ] as const,
+        { id: 'unread', label: 'filterUnread', count: unreadCount.value },
+      ] as const
+    ).filter(({ id, count }) => id !== 'unread' || count > 0),
   )
+  watch(unreadCount, (count) => {
+    if (!count && filter.value === 'unread') filter.value = 'all'
+  })
+  const statusOrder = { full_page: 0, excerpt_only: 1, unread: 2 }
   const statusLabels = {
     full_page: 'statusFullPage',
     excerpt_only: 'statusExcerpt',
@@ -60,7 +75,7 @@
     unread: 'border-[var(--ws-border)] text-[var(--ws-ink-muted)]',
   }
   const visibleSources = computed(() => {
-    const term = props.sources.length > 5 ? query.value.trim().toLocaleLowerCase() : ''
+    const term = searchEnabled.value ? query.value.trim().toLocaleLowerCase() : ''
     return props.sources
       .filter((source) => {
         const matchesFilter =
@@ -69,11 +84,29 @@
           (filter.value === 'verified' && source.verifiedCount > 0)
         return (
           matchesFilter &&
-          (!term || `${source.domain} ${source.title || ''}`.toLocaleLowerCase().includes(term))
+          (!term ||
+            `${source.domain} ${source.title || ''} ${source.url}`
+              .toLocaleLowerCase()
+              .includes(term))
         )
       })
-      .map((source) => ({ ...source, href: toSafeHttpUrl(source.url) }))
+      .sort(
+        (a, b) =>
+          b.verifiedCount - a.verifiedCount ||
+          statusOrder[a.readStatus] - statusOrder[b.readStatus],
+      )
+      .map((source) => ({
+        ...source,
+        href: toSafeHttpUrl(source.url),
+        readState: props.readStates.get(source.url),
+        reportCitationCount: props.reportCitations.get(source.url)?.count ?? 0,
+      }))
   })
+  const readLabels = {
+    requesting: 'workspace.sources.readFullPage',
+    queued: 'workspace.sources.readQueued',
+    reading: 'workspace.sources.readInProgress',
+  } as const
   watch(
     () => props.selectedUrl,
     async (url) => {
@@ -116,7 +149,7 @@
         </button>
       </div>
       <UInput
-        v-if="sources.length > 5"
+        v-if="searchEnabled"
         v-model="query"
         size="xs"
         icon="i-lucide-search"
@@ -171,6 +204,15 @@
               @click="emit('inspect-citation', source.firstLearningIndex)"
               >{{ $t('workspace.sources.verifiedCount', { count: source.verifiedCount }) }}</button
             >
+            <button
+              v-if="source.reportCitationCount"
+              type="button"
+              class="font-medium text-[var(--ws-ink-secondary)] hover:underline"
+              @click="emit('locate-report-citation', { url: source.url })"
+              >{{
+                $t('workspace.evidence.reportCitationCount', { count: source.reportCitationCount })
+              }}</button
+            >
           </div>
         </div>
         <UButton
@@ -180,10 +222,10 @@
           color="neutral"
           variant="outline"
           icon="i-lucide-book-open-text"
-          :disabled="!source.href"
-          :title="isRunning ? t('workspace.composer.queue') : t('workspace.sources.readFullPage')"
+          :disabled="!source.href || Boolean(source.readState)"
+          :loading="source.readState === 'requesting'"
           @click="emit('read-source', { url: source.url, title: source.title })"
-          >{{ $t('workspace.sources.readFullPage') }}</UButton
+          >{{ $t(readLabels[source.readState ?? 'requesting']) }}</UButton
         >
         <UButton
           v-else

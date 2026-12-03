@@ -27,9 +27,7 @@
 
   const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max))
   const color = (series: number) => `var(--ws-chart-${series + 1})`
-  const rotated = computed(() => props.data.categories.length > 8)
   const width = computed(() => hostWidth.value || 560)
-  const height = computed(() => (rotated.value ? 268 : 240))
   const numberFormat = computed(
     () => new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }),
   )
@@ -108,18 +106,28 @@
     return { min, max, factor, ticks, totals }
   })
 
+  const plotLeft = computed(() =>
+    clamp(Math.max(...scale.value.ticks.map(({ label }) => label.length)) * 7 + 14, 40, 72),
+  )
+  const plotWidth = computed(() => Math.max(1, width.value - 16 - plotLeft.value))
+  const slotWidth = computed(() => plotWidth.value / props.data.categories.length)
+  const glyphWidth = (character: string) => (character.codePointAt(0)! >= 0x2e80 ? 11 : 6)
+  const labelWidth = (label: string) => [...label].reduce((sum, char) => sum + glyphWidth(char), 0)
+  const widestLabel = computed(() => Math.max(...props.data.categories.map(labelWidth)))
+  const rotated = computed(() => widestLabel.value + 8 > slotWidth.value)
+  const height = computed(() => (rotated.value ? 268 : 240))
   const plot = computed(() => {
-    const left = clamp(
-      Math.max(...scale.value.ticks.map(({ label }) => label.length)) * 7 + 14,
-      40,
-      72,
-    )
     const top = 16
     const bottom = height.value - (rotated.value ? 58 : 34)
-    const right = width.value - 16
-    return { left, top, right, bottom, width: Math.max(1, right - left), height: bottom - top }
+    return {
+      left: plotLeft.value,
+      top,
+      right: plotLeft.value + plotWidth.value,
+      bottom,
+      width: plotWidth.value,
+      height: bottom - top,
+    }
   })
-  const slotWidth = computed(() => plot.value.width / props.data.categories.length)
   const xAt = (index: number) => plot.value.left + (index + 0.5) * slotWidth.value
   const yAt = (value: number) => {
     const { min, max } = scale.value
@@ -128,19 +136,21 @@
   }
   const baseline = computed(() => yAt(clamp(0, scale.value.min, scale.value.max)))
   const labels = computed(() => {
-    const dense = width.value / props.data.categories.length < 52
-    const limit = dense ? 10 : rotated.value ? 14 : 48
-    const maxChars = clamp(
-      Math.floor((slotWidth.value * (rotated.value ? 2 : 1) - 4) / 6),
-      3,
-      limit,
-    )
-    const stride = Math.max(1, Math.ceil((rotated.value ? 26 : 52) / slotWidth.value))
+    const stride = rotated.value ? Math.max(1, Math.ceil(26 / slotWidth.value)) : 1
     return props.data.categories.flatMap((label, index) => {
       if (index % stride !== 0) return []
-      const chars = [...label]
-      const text = chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('')}…` : label
-      return [{ index, text }]
+      const available = rotated.value
+        ? Math.min(82, (xAt(index) - 3) / Math.cos(Math.PI / 6), slotWidth.value * stride * 1.8)
+        : slotWidth.value - 4
+      if (labelWidth(label) <= available) return [{ index, text: label }]
+      let text = ''
+      let remaining = available - glyphWidth('…')
+      for (const char of label) {
+        remaining -= glyphWidth(char)
+        if (remaining < 0) break
+        text += char
+      }
+      return [{ index, text: `${text}…` }]
     })
   })
 
@@ -357,7 +367,12 @@
           />
           <g v-for="(line, index) in lines" :key="index" :opacity="seriesOpacity(index)">
             <g v-for="({ path, area }, segmentIndex) in line.paths" :key="segmentIndex">
-              <path v-if="lines.length === 1" :d="area" :fill="color(index)" fill-opacity="0.06" />
+              <path
+                v-if="lines.length === 1"
+                :d="area"
+                :fill="color(index)"
+                fill-opacity="var(--ws-chart-area-opacity)"
+              />
               <path
                 :d="path"
                 fill="none"
@@ -398,6 +413,7 @@
           :width="slotWidth"
           :height="height - plot.top"
           fill="transparent"
+          class="cursor-pointer"
           @pointerenter="movePointer(index, $event)"
           @pointermove="movePointer(index, $event)"
           @click.stop="togglePoint(index, $event)"

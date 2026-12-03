@@ -521,7 +521,16 @@
       "revisedBadge": "v{version} revised",
       "toggleHighlight": "Highlight {count} revision | Highlight {count} revisions",
       "regeneratePrompt": "Write a new version of the report using the verified findings in this thread.",
-      "versionLabel": "Report version"
+      "versionLabel": "Report version",
+      "outline": "Report outline",
+      "revisionSummary": "Revision summary",
+      "readMode": "Read",
+      "comparePrevious": "Compare with previous version",
+      "diffAdded": "Added",
+      "diffBefore": "Before",
+      "diffAfter": "After",
+      "diffRemoved": "Removed",
+      "diffNoChanges": "No block-level changes"
     },
     "evidence": {
       "previous": "Previous citation",
@@ -529,7 +538,12 @@
       "verifiedExcerpt": "Verbatim source excerpt · verified",
       "askFollowup": "Ask about this evidence",
       "askPrefill": "Regarding citation [{index}] ({title}): ",
-      "viewInSources": "View in Sources"
+      "viewInSources": "View in Sources",
+      "previewFullPage": "Full page",
+      "previewExcerpt": "Excerpt",
+      "previewNoExcerpt": "No excerpt available",
+      "viewFullEvidence": "View full evidence",
+      "reportCitationCount": "Cited {count} times in report"
     },
     "graph": {
       "empty": "Search and reading paths will grow here in real time.",
@@ -549,13 +563,16 @@
       "filterVerified": "Verified",
       "filterFullPage": "Full page cached",
       "filterExcerpt": "Excerpt only",
+      "filterUnread": "Unread",
       "statusFullPage": "Full page cached",
       "statusExcerpt": "Excerpt only",
       "statusUnread": "Unread",
       "verifiedCount": "{count} verified findings",
       "readFullPage": "Read full page",
+      "readQueued": "Queued to read",
+      "readInProgress": "Reading full page",
       "readUrlPrompt": "Please read the full page of this source and extract verified findings: {title} ({url})",
-      "searchPlaceholder": "Filter by domain or title…",
+      "searchPlaceholder": "Filter by domain, title, or URL path…",
       "noMatches": "No sources match these filters.",
       "ask": "Ask a follow-up",
       "askPrefill": "Regarding the source \"{title}\" ({url}): "

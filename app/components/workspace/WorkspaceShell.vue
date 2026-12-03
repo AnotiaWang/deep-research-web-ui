@@ -1,9 +1,13 @@
 <script setup lang="ts">
   import { debounceFilter } from '@vueuse/core'
+  import { isExcludedSource } from '~~/lib/core/research-blackboard'
   import type { ResearchGraphNode, ResearchGraphSnapshot } from '~~/shared/types/agent-thread'
   import type { ResearchLearning } from '~~/shared/types/research-session'
+  import { toClientErrorMessage } from '~~/shared/utils/redact'
+  import { normalizeReadableUrl } from '~~/shared/utils/source-url'
   import ArtifactPane from './ArtifactPane.vue'
   import ConversationPane from './ConversationPane.vue'
+  import type { SourceReadState } from './SourcesView.vue'
   import ThreadSidebar from './ThreadSidebar.vue'
   import WorkspaceResizer from './WorkspaceResizer.vue'
   import WorkspaceTopbar, { type ArtifactTab, type MobilePane } from './WorkspaceTopbar.vue'
@@ -12,7 +16,7 @@
   const config = useConfigStore()
   const harness = useAgentHarness()
   const { activeThread: thread, auditedSources, streamingReportMarkdown, isRunning } = harness
-  const { t } = useI18n()
+  const { t, availableLocales } = useI18n()
   const toast = useToast()
   const desktop = useMediaQuery('(min-width: 1280px)', { ssrWidth: 1024 })
   const splitView = useMediaQuery('(min-width: 1024px)', { ssrWidth: 1024 })
@@ -204,9 +208,132 @@
     showArtifact('sources')
   }
 
-  function readSource({ url, title }: { url: string; title?: string }) {
-    mobilePane.value = 'chat'
-    void harness.requestSourceRead(url, title)
+  type SourceReadRequest = {
+    threadId: string
+    url: string
+    prompt: string
+    messageCount: number
+    state: 'requesting' | 'accepted'
+    queueId?: string
+  }
+  const sourceReadRequests = shallowReactive(new Map<string, SourceReadRequest>())
+
+  function sourceReadPrompt(
+    url: string,
+    title?: string,
+    locale?: (typeof availableLocales)[number],
+  ) {
+    return t('workspace.sources.readUrlPrompt', { url, title: title || url }, { locale })
+  }
+
+  const sourceReadStates = computed(() => {
+    const states = new Map<string, SourceReadState>()
+    const current = thread.value
+    if (!current) return states
+    const queued = new Map(current.steeringQueue.map(({ id, content }) => [id, content]))
+    if (queued.size) {
+      const prompts = new Set(queued.values())
+      for (const { url, title } of auditedSources.value) {
+        if (availableLocales.some((locale) => prompts.has(sourceReadPrompt(url, title, locale))))
+          states.set(url, 'queued')
+      }
+    }
+    for (const request of sourceReadRequests.values()) {
+      if (request.threadId !== current.id) continue
+      if (request.state === 'requesting') states.set(request.url, 'requesting')
+      else if (request.queueId && queued.get(request.queueId) === request.prompt)
+        states.set(request.url, 'queued')
+      else states.set(request.url, 'reading')
+    }
+    if (current.status === 'running') {
+      for (const { readUrls, status } of current.graph.nodes) {
+        if (!(status === 'reading' || status === 'extracting' || status === 'queued')) continue
+        for (const url of readUrls ?? []) {
+          const normalized = normalizeReadableUrl(url)
+          if (normalized) states.set(normalized, status === 'queued' ? 'queued' : 'reading')
+        }
+      }
+    }
+    return states
+  })
+
+  watchEffect(() => {
+    for (const [key, request] of sourceReadRequests) {
+      const current = store.getThread(request.threadId)
+      if (!current) {
+        sourceReadRequests.delete(key)
+        continue
+      }
+      if (!request.queueId) continue
+      const queued = current.steeringQueue.find(({ id }) => id === request.queueId)
+      if (queued?.content === request.prompt) continue
+      // The queue publishes its removal and the resulting steering message together.
+      const dispatched =
+        !queued &&
+        current.status === 'running' &&
+        current.messages
+          .slice(request.messageCount)
+          .some(
+            (message) =>
+              message.role === 'user' &&
+              message.kind === 'steering' &&
+              message.content.includes(request.prompt),
+          )
+      if (!dispatched) sourceReadRequests.delete(key)
+    }
+  })
+
+  async function readSource({ url, title }: { url: string; title?: string }) {
+    const normalized = normalizeReadableUrl(url)
+    const current = thread.value
+    if (
+      !normalized ||
+      !current ||
+      creatingThread.value ||
+      isExcludedSource(normalized, current.blackboard.scopeConstraints.excludeDomains) ||
+      sourceReadStates.value.has(normalized)
+    )
+      return
+
+    const key = JSON.stringify([current.id, normalized])
+    const request: SourceReadRequest = {
+      threadId: current.id,
+      url: normalized,
+      prompt: sourceReadPrompt(normalized, title),
+      state: 'requesting',
+      messageCount: current.messages.length,
+    }
+    sourceReadRequests.set(key, request)
+    let queueId: string | undefined
+    try {
+      // Same follow-up as requestSourceRead, using the harness's acceptance callback.
+      await harness.sendOrQueue(request.prompt, {
+        kind: 'followup',
+        onAccepted() {
+          const accepted = store.getThread(current.id)
+          if (!accepted) return
+          queueId = accepted.steeringQueue.findLast(({ content }) => content === request.prompt)?.id
+          sourceReadRequests.set(key, { ...request, state: 'accepted', queueId })
+          if (store.activeThreadId === current.id) {
+            toast.add({
+              title: t(
+                queueId ? 'workspace.sources.readQueued' : 'workspace.sources.readInProgress',
+              ),
+              duration: 1800,
+            })
+          }
+        },
+      })
+    } catch (error) {
+      if (store.activeThreadId === current.id) {
+        toast.add({
+          description: toClientErrorMessage(error instanceof Error ? error.message : String(error)),
+          color: 'error',
+        })
+      }
+    } finally {
+      if (!queueId) sourceReadRequests.delete(key)
+    }
   }
 
   useEventListener('keydown', (event) => {
@@ -280,7 +407,7 @@
           :key="thread?.id"
           ref="artifact"
           :visible="showArtifactPane"
-          :is-mobile="mobile"
+          :citation-scope="workArea"
           :active-tab="activeTab"
           :thread-title="thread?.title ?? ''"
           :reports="reports"
@@ -290,12 +417,14 @@
           :graph="graph"
           :selected-node-id="selectedNodeId"
           :sources="auditedSources"
+          :source-read-states="sourceReadStates"
           :selected-source-url="selectedSourceUrl"
           :learnings="learnings"
           :is-running="isRunning"
           v-model:evidence-open="evidenceOpen"
           v-model:selected-evidence-index="evidenceIndex"
           @select-version="openReport"
+          @open-report="showArtifact('report')"
           @request-regenerate="harness.sendOrQueue($t('workspace.report.regeneratePrompt'))"
           @select-node="selectNode"
           @retry-node="harness.retryGraphNode"

@@ -521,7 +521,16 @@
       "revisedBadge": "v{version} 수정됨",
       "toggleHighlight": "수정 {count}건 강조",
       "regeneratePrompt": "이 대화에서 검증된 결과를 바탕으로 새 보고서를 작성해 주세요.",
-      "versionLabel": "보고서 버전"
+      "versionLabel": "보고서 버전",
+      "outline": "보고서 목차",
+      "revisionSummary": "수정 요약",
+      "readMode": "읽기",
+      "comparePrevious": "이전 버전과 비교",
+      "diffAdded": "추가됨",
+      "diffBefore": "수정 전",
+      "diffAfter": "수정 후",
+      "diffRemoved": "삭제됨",
+      "diffNoChanges": "블록 단위 변경 없음"
     },
     "evidence": {
       "previous": "이전 인용",
@@ -529,7 +538,12 @@
       "verifiedExcerpt": "원문 발췌 · 검증 일치",
       "askFollowup": "이 근거에 대해 추가 질문",
       "askPrefill": "보고서 인용 [{index}] ({title})와 관련하여: ",
-      "viewInSources": "출처 목록에서 보기"
+      "viewInSources": "출처 목록에서 보기",
+      "previewFullPage": "전체 페이지",
+      "previewExcerpt": "발췌",
+      "previewNoExcerpt": "발췌 내용 없음",
+      "viewFullEvidence": "전체 근거 보기",
+      "reportCitationCount": "보고서 본문에 {count}회 인용됨"
     },
     "graph": {
       "empty": "검색 및 읽기 경로가 이곳에 실시간 그래프로 표시됩니다.",
@@ -549,13 +563,16 @@
       "filterVerified": "검증됨",
       "filterFullPage": "전문 캐시됨",
       "filterExcerpt": "발췌문만",
+      "filterUnread": "읽지 않음",
       "statusFullPage": "전문 캐시됨",
       "statusExcerpt": "발췌문만",
       "statusUnread": "미열람",
       "verifiedCount": "검증된 근거 {count}건",
       "readFullPage": "전문 읽기",
+      "readQueued": "읽기 대기열에 추가됨",
+      "readInProgress": "전체 페이지 읽는 중",
       "readUrlPrompt": "다음 출처의 전문을 읽고 검증된 근거를 추출해 주세요: {title} ({url})",
-      "searchPlaceholder": "도메인 또는 제목으로 필터링…",
+      "searchPlaceholder": "도메인, 제목 또는 URL 경로로 필터링…",
       "noMatches": "필터에 일치하는 출처가 없습니다.",
       "ask": "추가 질문",
       "askPrefill": "출처 \"{title}\" ({url})에 관하여: "
