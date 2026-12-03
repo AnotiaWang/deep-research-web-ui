@@ -241,6 +241,7 @@
           node.learnings = searchResults.value[nodeId]?.learnings ?? []
           node.error = step.message
           node.searchFailureReason = step.searchFailureReason
+          if (step.retrySearchPlan) node.searchPlan = step.retrySearchPlan
         }
         toast.add({
           title: t('webBrowsing.nodeFailedToast', {

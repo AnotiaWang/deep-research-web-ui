@@ -405,6 +405,39 @@ describe('research agent loop', () => {
     assert.equal(result.learnings.length, 2)
   })
 
+  it('keeps a scoped retry plan when an initial task is outside the requested dates', async () => {
+    const requestedSearchScope = {
+      startDate: '2026-03-01',
+      endDate: '2026-03-31',
+      includeDomains: ['rail.example'],
+    }
+    mockModel([
+      respond({
+        requestedSearchScope,
+        queries: [{ ...task(schedule), startDate: '2026-04-01', endDate: '2026-04-30' }],
+      }),
+    ])
+    const original = await run({ maxDepth: 1 })
+    assert.deepEqual(original.searches, [])
+    const error = original.steps.find((step) => step.type === 'error')
+    assert.equal(error?.nodeId, '0-0')
+    assert.ok(error?.retrySearchPlan)
+
+    const calls = mockModel([extractCurrentSearch])
+    const retry = await run({
+      maxDepth: 1,
+      retryNode: { id: error.nodeId, label: schedule, searchPlan: error.retrySearchPlan },
+    })
+    assert.deepEqual(retry.searches, [schedule])
+    assert.equal(calls.length, 1)
+    const search = retry.steps.find((step) => step.type === 'searching')
+    assert.deepEqual(search?.searchPlan, {
+      ...task(schedule),
+      ...requestedSearchScope,
+      timeRange: undefined,
+    })
+  })
+
   it('executes identical keywords when effective branch filters differ', async () => {
     mockModel([
       respond({ queries: [{ ...task(schedule), timeRange: 'week' }, task(costs)] }),

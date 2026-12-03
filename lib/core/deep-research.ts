@@ -8,6 +8,7 @@ import type { ConfigAi } from '~~/shared/types/config'
 import type { ResearchLearning } from '~~/shared/types/research-session'
 import {
   searchPlanSchema,
+  InvalidSearchDateRangeError,
   resolveSearchPlan,
   type SearchConstraints,
   type SearchPlan,
@@ -84,7 +85,13 @@ export type ResearchStep =
       nodeId: string
     }
   | { type: 'no_evidence'; assessment: SearchAssessment; nodeId: string }
-  | { type: 'error'; message: string; nodeId: string; searchFailureReason?: SearchFailureReason }
+  | {
+      type: 'error'
+      message: string
+      nodeId: string
+      searchFailureReason?: SearchFailureReason
+      retrySearchPlan?: SearchPlan
+    }
   | { type: 'complete'; learnings: ProcessedSearchResult['learnings'] }
 
 type ResearchNodeTask = PartialSearchQuery & {
@@ -714,7 +721,15 @@ async function executeResearchNode(
     const message = searchFailureReason
       ? 'The search provider request failed.'
       : toClientErrorMessage(error instanceof Error ? error.message : String(error))
-    progress({ type: 'error', message, nodeId, searchFailureReason })
+    const retrySearchPlan =
+      error instanceof InvalidSearchDateRangeError ? error.retrySearchPlan : undefined
+    progress({
+      type: 'error',
+      message,
+      nodeId,
+      searchFailureReason,
+      ...(retrySearchPlan && { retrySearchPlan }),
+    })
     return {
       status: 'error',
       learnings: nodeLearnings,

@@ -31,8 +31,11 @@ export type SearchPlan = z.infer<typeof searchPlanSchema>
 export type SearchLimitation = 'news' | 'time' | 'domains' | 'language'
 
 export class InvalidSearchDateRangeError extends Error {
-  constructor() {
+  readonly retrySearchPlan?: SearchPlan
+
+  constructor(retrySearchPlan?: SearchPlan) {
     super('Search start date must not be after end date')
+    this.retrySearchPlan = retrySearchPlan
   }
 }
 
@@ -96,7 +99,11 @@ export function resolveSearchPlan(
   }
   if (result.startDate || result.endDate) result.timeRange = undefined
   if (result.startDate && result.endDate && result.startDate > result.endDate) {
-    throw new InvalidSearchDateRangeError()
+    const retrySearchPlan =
+      !hasInheritedTime && (requestedScope?.startDate || requestedScope?.endDate)
+        ? { ...result, startDate: requestedScope.startDate, endDate: requestedScope.endDate }
+        : undefined
+    throw new InvalidSearchDateRangeError(retrySearchPlan)
   }
   return result
 }

@@ -181,6 +181,24 @@ describe('research progress evidence persistence', () => {
     assert.equal(resolveResearchRetryDepth(node), 3)
     assert.equal(resolveResearchRetryDepth({ id: '0-0-0' }), 2)
   })
+
+  it('persists the scoped retry plan of a node that failed before searching', () => {
+    const { nodes, handle } = progressHarness()
+    const retrySearchPlan = {
+      query: 'Project schedule',
+      researchGoal: 'Compare regional timetables',
+      includeDomains: ['rail.example'],
+      startDate: '2026-03-01',
+      endDate: '2026-03-31',
+    }
+    handle({ type: 'generating_query', nodeId: '0-0', parentNodeId: '0', result: retrySearchPlan })
+    handle({ type: 'error', nodeId: '0-0', message: 'No overlapping dates', retrySearchPlan })
+    const graph = researchHistoryGraphSchema.parse(
+      JSON.parse(JSON.stringify(createResearchHistoryGraph(nodes.value))),
+    )
+    const node = restoreResearchHistoryGraph(graph).nodes.find(({ id }) => id === '0-0')
+    assert.deepEqual(node?.searchPlan, retrySearchPlan)
+  })
 })
 
 it('shows reading on the existing node and preserves that state in history', () => {
