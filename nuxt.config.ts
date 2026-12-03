@@ -21,8 +21,9 @@ export default defineNuxtConfig({
       // 0 = unset: the provider decides the output limit
       aiMaxOutputTokens: positiveInteger(process.env.NUXT_PUBLIC_AI_MAX_OUTPUT_TOKENS, 0),
       webSearchProvider: process.env.NUXT_PUBLIC_WEB_SEARCH_PROVIDER || 'tavily',
-      webSearchConcurrencyLimit: parseInt(
-        process.env.NUXT_PUBLIC_WEB_SEARCH_CONCURRENCY_LIMIT || '2',
+      webSearchConcurrencyLimit: positiveInteger(
+        process.env.NUXT_PUBLIC_WEB_SEARCH_CONCURRENCY_LIMIT,
+        2,
       ),
       webSearchSearchLanguage: process.env.NUXT_PUBLIC_WEB_SEARCH_SEARCH_LANGUAGE || 'en',
       tavilyAdvancedSearch: process.env.NUXT_PUBLIC_TAVILY_ADVANCED_SEARCH === 'true',

@@ -7,6 +7,7 @@ export const useWebSearch = (): WebSearchFunction => {
     provider: config.webSearch.provider,
     apiKey: config.webSearch.apiKey,
     apiBase: webSearchApiBase,
+    concurrencyLimit: config.webSearch.concurrencyLimit,
     googlePseId: config.webSearch.googlePseId,
     tavilyAdvancedSearch: config.webSearch.tavilyAdvancedSearch,
     tavilySearchTopic: config.webSearch.tavilySearchTopic,

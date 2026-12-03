@@ -1,4 +1,5 @@
 import pLimit from 'p-limit'
+import { DEFAULT_WEB_SEARCH_CONCURRENCY, normalizeConcurrencyLimit } from '~~/lib/core/rate-limit'
 
 /**
  * The concurrency value used by the global limit.
@@ -6,24 +7,20 @@ import pLimit from 'p-limit'
  * The value in `globalLimit` should not be used, because `deepResearch` uses recursive calls,
  * and `globalLimit.concurrency` can be much higher than the actual one.
  */
-let globalLimitConcurrency = 2
+let globalLimitConcurrency = DEFAULT_WEB_SEARCH_CONCURRENCY
 const globalLimit = pLimit(globalLimitConcurrency)
 
 export function usePLimit() {
   const { config } = useConfigStore()
+  const newLimit = normalizeConcurrencyLimit(config.webSearch.concurrencyLimit)
 
-  if (
-    config.webSearch.concurrencyLimit &&
-    config.webSearch.concurrencyLimit >= 1 &&
-    globalLimitConcurrency !== config.webSearch.concurrencyLimit
-  ) {
+  if (globalLimitConcurrency !== newLimit) {
     console.log(
-      `[usePLimit] Updating concurrency from ${globalLimitConcurrency} to ${config.webSearch.concurrencyLimit}. Current concurrency: ${globalLimit.concurrency}`,
+      `[usePLimit] Updating concurrency from ${globalLimitConcurrency} to ${newLimit}. Current concurrency: ${globalLimit.concurrency}`,
     )
-    let newLimit = config.webSearch.concurrencyLimit
-    let diff = newLimit - globalLimitConcurrency
+    const diff = newLimit - globalLimitConcurrency
     globalLimitConcurrency = newLimit
-    globalLimit.concurrency += diff
+    globalLimit.concurrency = Math.max(1, globalLimit.concurrency + diff)
   }
 
   return globalLimit
