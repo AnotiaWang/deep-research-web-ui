@@ -13,17 +13,14 @@
   } from '@vue-flow/core'
   import { Background } from '@vue-flow/background'
   import { ControlButton, Controls } from '@vue-flow/controls'
-  import type { DeepResearchNodeStatus } from './DeepResearch.vue'
+  import type { FlowSearchNodeData } from '~/utils/research-history-graph'
   import {
     createFlowEdge,
     createFlowNode,
     removeDescendantFlowElements,
   } from '~/utils/research-graph'
 
-  export interface SearchNodeData {
-    title: string
-    status?: DeepResearchNodeStatus
-  }
+  export type SearchNodeData = FlowSearchNodeData
   export type SearchNode = Node<SearchNodeData>
   export type SearchEdge = Edge<SearchNodeData>
 

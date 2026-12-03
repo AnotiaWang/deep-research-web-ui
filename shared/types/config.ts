@@ -11,15 +11,20 @@ export type ConfigAiProvider =
 export type ConfigWebSearchProvider =
   'tavily' | 'firecrawl' | 'crw' | 'google-pse' | 'youcom' | 'parallel' | 'serply' | 'keenable'
 
+export type AiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 export interface ConfigAi {
   provider: ConfigAiProvider
   apiKey?: string
   apiBase?: string
   model: string
+  reasoningEffort?: AiReasoningEffort
+  /** Leave unset to use the provider's default sampling temperature. */
+  temperature?: number
   contextSize?: number
   /**
-   * Hard cap on generated tokens, including reasoning. Unset leaves the limit to the provider,
-   * since reasoning models can spend any fixed budget on thinking alone.
+   * Hard cap on generated tokens. Whether this counts reasoning depends on the provider.
+   * Unset leaves the limit to the provider.
    */
   maxOutputTokens?: number
   /**
@@ -55,6 +60,8 @@ export interface ServerRuntimeConfig {
   aiModel: string
   aiContextSize: number
   aiMaxOutputTokens: number
+  aiReasoningEffort: string
+  aiTemperature: string
   aiApiKey: string
   aiApiBase?: string
   webSearchProvider: ConfigWebSearchProvider
@@ -73,6 +80,8 @@ export interface PublicRuntimeConfig {
   aiModel: string
   aiContextSize: number
   aiMaxOutputTokens: number
+  aiReasoningEffort: string
+  aiTemperature: string
   webSearchProvider: ConfigWebSearchProvider
   webSearchConcurrencyLimit: number
   webSearchSearchLanguage: string

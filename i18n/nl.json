@@ -21,7 +21,21 @@
       "contextSize": "Contextlengte",
       "contextSizeHelp": "Het maximale aantal tokens dat naar het model wordt verzonden. Kan niet groter zijn dan de contextlengte van het model.",
       "maxOutputTokens": "Max. uitvoertokens",
-      "maxOutputTokensHelp": "Maximaal aantal tokens dat het model mag genereren, inclusief redeneren. Laat leeg om de provider te laten beslissen (aanbevolen voor redeneermodellen).",
+      "maxOutputTokensHelp": "De provider bepaalt of redeneertokens meetellen voor deze limiet. Laat leeg om de standaard van de provider te gebruiken.",
+      "reasoningEffort": "Redeneerintensiteit",
+      "reasoningEffortHelp": "Kies een niveau dat het model en de provider ondersteunen. De beschikbare niveaus kunnen per route verschillen.",
+      "reasoningEfforts": {
+        "default": "Providerstandaard",
+        "none": "Uit",
+        "minimal": "Minimaal",
+        "low": "Laag",
+        "medium": "Gemiddeld",
+        "high": "Hoog",
+        "xhigh": "Extra hoog",
+        "max": "Maximaal"
+      },
+      "temperature": "Temperatuur",
+      "temperatureHelp": "Laat leeg om de standaardwaarde van de provider te gebruiken. Kies desgewenst een waarde die het model ondersteunt.",
       "providers": {
         "openaiCompatible": {
           "title": "OpenAI-compatible",
@@ -84,6 +98,21 @@
     "title": "1. Onderzoeksonderwerp",
     "inputTitle": "Onderzoeksonderwerp",
     "placeholder": "Wat je maar wilt onderzoeken...",
+    "examples": {
+      "label": "Probeer een voorbeeld",
+      "homeHeating": {
+        "label": "Kosten van verwarming",
+        "prompt": "Vergelijk de kosten over tien jaar van een luchtwarmtepomp en een gasketel in het Verenigd Koninkrijk. Splits de kosten uit naar installatie, energie en onderhoud, en vermeld de aannames over energieprijzen en subsidies."
+      },
+      "hybridWork": {
+        "label": "Hybride werken",
+        "prompt": "Bekijk studies die sinds 2020 zijn gepubliceerd over de invloed van hybride werken op productiviteit en personeelsbehoud. Maak onderscheid tussen gemeten resultaten en enquêtes onder werknemers en leg uit waar de uitkomsten uiteenlopen."
+      },
+      "cityTrees": {
+        "label": "Bomen en hitte in de stad",
+        "prompt": "Onderzoek wat straatbomen doen met zomertemperaturen in dichtbebouwde steden. Vergelijk onderzoeksresultaten uit drie steden en leg uit hoe schaduw, boomkroonbedekking en het lokale klimaat de uitkomsten beïnvloeden."
+      }
+    },
     "numOfQuestions": "Aantal vragen",
     "numOfQuestionsHelp": "Het aantal vervolgvragen ter verduidelijking.",
     "depth": "Diepte",
@@ -146,6 +175,20 @@
     "generating": "Genereren...",
     "nodeFailed": "Zoeken mislukt",
     "nodeFailedToast": "Zoekknooppunt \"{label}\" is mislukt",
+    "searchFailures": {
+      "timeout": {
+        "title": "Zoekopdracht heeft te lang geduurd",
+        "description": "De zoekdienst reageerde niet op tijd. Probeer het opnieuw."
+      },
+      "rate_limit": {
+        "title": "Te veel zoekopdrachten",
+        "description": "Wacht even voordat je de zoekopdracht opnieuw probeert."
+      },
+      "authentication": {
+        "title": "Toegang tot zoekdienst geweigerd",
+        "description": "Controleer de API-sleutel en machtigingen van de zoekdienst en probeer het opnieuw."
+      }
+    },
     "followUpQuestions": "Vervolgvragen",
     "retry": "Opnieuw proberen",
     "noSearchResult": "Geen zoekresultaten gevonden"

@@ -8,7 +8,7 @@
     researchPresets,
   } from '~~/shared/utils/research-input'
 
-  defineProps<{
+  const props = defineProps<{
     isLoadingFeedback: boolean
     disabled?: boolean
     submitDisabled?: boolean
@@ -22,6 +22,8 @@
   const form = defineModel<ResearchInputData>({ required: true })
   /** Let the model recommend breadth/depth during feedback; form values are the fallback. */
   const autoMode = defineModel<boolean>('autoMode', { default: false })
+  const queryInput = useTemplateRef<{ textareaRef: HTMLTextAreaElement | null }>('queryInput')
+  const topicExamples = ['homeHeating', 'hybridWork', 'cityTrees'] as const
 
   const validationResult = computed(() => researchInputSchema.safeParse(form.value))
   const isSubmitButtonDisabled = computed(() => !validationResult.value.success)
@@ -81,6 +83,14 @@
     { immediate: true },
   )
 
+  async function selectTopicExample(example: (typeof topicExamples)[number]) {
+    if (props.disabled || props.isLoadingFeedback || form.value.query.trim()) return
+
+    form.value = { ...form.value, query: t(`researchTopic.examples.${example}.prompt`) }
+    await nextTick()
+    queryInput.value?.textareaRef?.focus()
+  }
+
   function handleSubmit() {
     const result = researchInputSchema.safeParse(form.value)
     if (!result.success) return
@@ -98,6 +108,7 @@
       <div class="flex flex-col gap-2">
         <UFormField :label="$t('researchTopic.inputTitle')" :error="queryError" required>
           <UTextarea
+            ref="queryInput"
             v-model="form.query"
             class="w-full"
             name="query"
@@ -107,6 +118,24 @@
             required
           />
         </UFormField>
+
+        <fieldset v-if="!form.query.trim()">
+          <legend class="mb-1 text-sm text-muted">{{ $t('researchTopic.examples.label') }}</legend>
+          <div class="flex flex-wrap gap-2">
+            <UButton
+              v-for="example in topicExamples"
+              :key="example"
+              type="button"
+              color="neutral"
+              variant="soft"
+              size="xs"
+              :disabled="disabled || isLoadingFeedback"
+              @click="selectTopicExample(example)"
+            >
+              {{ $t(`researchTopic.examples.${example}.label`) }}
+            </UButton>
+          </div>
+        </fieldset>
 
         <UFormField :label="$t('researchTopic.preset')">
           <template #help>{{ $t('researchTopic.presetHelp') }}</template>

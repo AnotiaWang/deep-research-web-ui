@@ -21,7 +21,21 @@
       "contextSize": "Context Length",
       "contextSizeHelp": "The maximum number of tokens that will be sent to the model. Can't be bigger than the model's context length.",
       "maxOutputTokens": "Max Output Tokens",
-      "maxOutputTokensHelp": "Upper limit on tokens the model may generate, including reasoning. Leave empty to let the provider decide (recommended for reasoning models).",
+      "maxOutputTokensHelp": "The provider determines whether reasoning counts toward this limit. Leave empty to use its default.",
+      "reasoningEffort": "Reasoning effort",
+      "reasoningEffortHelp": "Select a level supported by the model and provider. Routed models may support different levels.",
+      "reasoningEfforts": {
+        "default": "Provider default",
+        "none": "None",
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra high",
+        "max": "Maximum"
+      },
+      "temperature": "Temperature",
+      "temperatureHelp": "Leave empty to use the provider's default. Enter a value supported by the selected model.",
       "providers": {
         "openaiCompatible": {
           "title": "OpenAI Compatible",
@@ -88,6 +102,21 @@
     "title": "1. Research Topic",
     "inputTitle": "Research Topic",
     "placeholder": "Whatever you want to research...",
+    "examples": {
+      "label": "Try an example",
+      "homeHeating": {
+        "label": "Home heating costs",
+        "prompt": "Compare the 10-year cost of an air-source heat pump and a gas boiler in the UK. Break down installation, energy, and maintenance costs, and state assumptions about energy prices and subsidies."
+      },
+      "hybridWork": {
+        "label": "Hybrid work",
+        "prompt": "Review studies published since 2020 on how hybrid work affects employee productivity and retention. Separate measured outcomes from employee surveys and explain where the findings disagree."
+      },
+      "cityTrees": {
+        "label": "Trees and urban heat",
+        "prompt": "Investigate how street trees affect summer temperatures in dense cities. Compare evidence from three cities and explain how shade, tree cover, and local climate influence the results."
+      }
+    },
     "numOfQuestions": "Number of Questions",
     "numOfQuestionsHelp": "The number of follow-up questions to clarify.",
     "depth": "Depth",
@@ -150,6 +179,20 @@
     "generating": "Generating...",
     "nodeFailed": "Search failed",
     "nodeFailedToast": "Search node \"{label}\" failed",
+    "searchFailures": {
+      "timeout": {
+        "title": "Search timed out",
+        "description": "The search provider took too long to respond. Try again."
+      },
+      "rate_limit": {
+        "title": "Search rate limit reached",
+        "description": "Wait a moment before retrying the search."
+      },
+      "authentication": {
+        "title": "Search access denied",
+        "description": "Check the search provider's API key and permissions before retrying."
+      }
+    },
     "followUpQuestions": "Follow-up Questions",
     "retry": "Retry",
     "noSearchResult": "No search results found"

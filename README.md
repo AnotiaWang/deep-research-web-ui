@@ -67,7 +67,7 @@ docker run -p 3000:3000 \
   -e NUXT_AI_API_KEY=your-ai-api-key \
   -e NUXT_WEB_SEARCH_API_KEY=your-search-api-key \
   -e NUXT_PUBLIC_AI_PROVIDER=openai-compatible \
-  -e NUXT_PUBLIC_AI_MODEL=gpt-4o-mini \
+  -e NUXT_PUBLIC_AI_MODEL=gpt-6-luna \
   -e NUXT_PUBLIC_WEB_SEARCH_PROVIDER=tavily \
   anotia/deep-research-web:latest
 ```
@@ -126,9 +126,11 @@ docker run -p 3000:3000 --name deep-research-web -d deep-research-web
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `NUXT_PUBLIC_AI_PROVIDER` | AI provider type | `openai-compatible` |
-| `NUXT_PUBLIC_AI_MODEL` | AI model name | `gpt-4o-mini` |
+| `NUXT_PUBLIC_AI_MODEL` | AI model name | `gpt-6-luna` |
+| `NUXT_PUBLIC_AI_REASONING_EFFORT` | Optional reasoning effort for the selected model. Leave empty to use the provider default | - |
+| `NUXT_PUBLIC_AI_TEMPERATURE` | Optional non-negative finite sampling temperature. Leave empty to use the provider default | - |
 | `NUXT_PUBLIC_AI_CONTEXT_SIZE` | Context size | `256000` |
-| `NUXT_PUBLIC_AI_MAX_OUTPUT_TOKENS` | Max output tokens per call, including reasoning. Unset lets the provider decide | - |
+| `NUXT_PUBLIC_AI_MAX_OUTPUT_TOKENS` | Max output tokens per call. The provider determines whether reasoning counts toward the limit. Leave empty to use its default | - |
 | `NUXT_PUBLIC_WEB_SEARCH_PROVIDER` | Search provider | `tavily` |
 | `NUXT_PUBLIC_WEB_SEARCH_CONCURRENCY_LIMIT` | Max concurrency | `2` |
 | `NUXT_PUBLIC_WEB_SEARCH_SEARCH_LANGUAGE` | Search language | `en` |
@@ -158,7 +160,28 @@ Notes:
 - Keenable (`keenable`) reads its key from `NUXT_WEB_SEARCH_API_KEY` (optional, comma-separated keys supported for rotation). Without a key it uses the public endpoints, which allow 1,000 requests per hour and 10 per second per IP ([rate limits](https://docs.keenable.ai/rate-limits)); a key from https://docs.keenable.ai/api-keys removes the hourly cap. Searches send the query, and page reading sends the source URL; keyless requests are logged with the query or URL, IP address and user agent ([details](https://docs.keenable.ai/authentication#try-it-without-a-key)). Time range, explicit dates and a single domain are applied natively; news intent, several domains and language are reported as limitations. It works in Client Mode and Server Mode, and can stand in for Google PSE, whose Custom Search JSON API Google is closing to existing customers on January 1, 2027 ([overview](https://developers.google.com/custom-search/v1/overview)).
 - Ollama uses `http://localhost:11434/v1` as the default API base. When running the app inside Docker, `localhost` refers to the container itself, so set `NUXT_AI_API_BASE` to a reachable host or Docker network address if Ollama runs outside the container.
 - LiteLLM uses `http://localhost:4000/v1` as the default API base. Its API key is optional when the proxy does not require authentication; set `NUXT_AI_API_BASE` when the proxy is not reachable at the default local address.
-- Requesty uses `https://router.requesty.ai/v1` as the default API base and expects model IDs in `provider/model` format, such as `openai/gpt-4o`.
+- Requesty uses `https://router.requesty.ai/v1` as the default API base and expects model IDs in `provider/model` format, such as `openai/gpt-6-luna`.
+
+#### Model reasoning and sampling
+
+`gpt-6-luna` is the default for a fresh Client Mode configuration and for Server Mode when the model is unset. Existing model selections and explicit server settings take precedence. For a different provider, use its model ID.
+
+Reasoning effort is optional in Client Mode settings and in the server environment. The app sends an explicit effort only when it offers that choice for the selected provider and model. For gateway aliases, the available choices describe the gateway API. The deployed route and model determine which values take effect.
+
+Temperature is optional. Leave the **Temperature** field empty in Client Mode, or leave `NUXT_PUBLIC_AI_TEMPERATURE` unset or empty in Server Mode, to omit `temperature` and use the provider's default. To keep the previous SDK default, explicitly enter `0` for models that support it. The provider and model determine which explicit values take effect. The app leaves `top_p` to the provider.
+
+On the native DeepSeek API, `deepseek-flash` serves DeepSeek V4.1 Flash. Both Flash and V4 Pro ignore `temperature` in thinking mode. Flash applies `top_p` only in thinking mode, and V4 Pro applies it only with thinking disabled. [DeepSeek models](https://api-docs.deepseek.com/quick_start/pricing/) · [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+| AI provider | Reasoning effort and output limits |
+|---|---|
+| OpenAI compatible | Uses `reasoning_effort` and sends `max_completion_tokens` for recognized GPT-6 models. Luna supports `none`, `low`, `medium`, `high`, `xhigh`, and `max`. GPT-6 Astra, GPT-6.2 Astra, GPT-6.1 Sol, and GPT-6.2 Sol require reasoning. Custom endpoints and aliases depend on their own API support. [OpenAI model guide](https://developers.openai.com/api/docs/guides/reasoning) |
+| OpenRouter | Uses `reasoning.effort` for capable models and `max_tokens` for the output limit. Model metadata lists the available effort levels. [OpenRouter reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) |
+| Requesty | Uses `reasoning_effort` and the SDK's output-limit format. Requesty forwards supported levels, including `max` for `openai/gpt-6-luna`, and may map other values to the closest level as it routes the request. [Requesty reasoning](https://docs.requesty.ai/features/reasoning) |
+| 302.AI | Offers `low` and `medium` for `gpt-6-luna`, and `low`, `medium`, and `high` for o3, o3-mini, and o4-mini. The gateway's Chat Completions documentation lists `max_tokens`. [Luna](https://302.ai/product/detail/openai-gpt-6-luna) · [Chat reference](https://302ai-en.apifox.cn/api-207705102) · [o4 example](https://302ai.apifox.cn/285584960e0) |
+| DeepSeek | DeepSeek Flash and V4 Pro use `thinking` and `reasoning_effort` with `low`, `high`, or `max`. The `none` setting disables thinking via the `thinking` field. [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) |
+| SiliconFlow | Offers `high` and `max` for `Pro/deepseek-ai/DeepSeek-V4`, `deepseek-ai/DeepSeek-V4-Flash`, and `Pro/zai-org/GLM-5.2`. Its `max_tokens` limit counts visible output. [SiliconFlow Chat reference](https://docs.siliconflow.cn/docs/api/chat-completions-post) |
+| Ollama | Uses `reasoning_effort` and `max_tokens` on compatible `/v1` versions. GPT-OSS offers `low`, `medium`, and `high`. Other models may interpret levels as an on/off toggle or use their own defaults. [Ollama compatibility](https://docs.ollama.com/api/openai-compatibility) |
+| LiteLLM | Uses `reasoning_effort` and sends `max_completion_tokens` for recognized GPT-6 models. LiteLLM documents Luna support from v1.101.0. Custom aliases depend on the gateway deployment and upstream model. [LiteLLM GPT-6 support](https://docs.litellm.ai/blog/gpt_6_sol_luna) |
 
 #### Parallel Search MCP (Server Mode only)
 

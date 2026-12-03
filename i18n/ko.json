@@ -21,7 +21,21 @@
       "contextSize": "컨텍스트 길이",
       "contextSizeHelp": "모델에 전송되는 최대 토큰 수입니다. 모델의 컨텍스트 길이보다 클 수 없습니다.",
       "maxOutputTokens": "최대 출력 토큰",
-      "maxOutputTokensHelp": "모델이 생성할 수 있는 최대 토큰 수(추론 포함)입니다. 비워 두면 제공자가 결정합니다(추론 모델에 권장).",
+      "maxOutputTokensHelp": "추론 토큰을 포함할지는 제공자가 결정합니다. 비워 두면 제공자의 기본값을 사용합니다.",
+      "reasoningEffort": "추론 강도",
+      "reasoningEffortHelp": "모델과 제공자가 지원하는 강도를 선택하세요. 같은 모델이어도 연결 경로에 따라 지원하는 강도가 다를 수 있습니다.",
+      "reasoningEfforts": {
+        "default": "제공자 기본값",
+        "none": "끄기",
+        "minimal": "최소",
+        "low": "낮음",
+        "medium": "중간",
+        "high": "높음",
+        "xhigh": "매우 높음",
+        "max": "최대"
+      },
+      "temperature": "샘플링 온도",
+      "temperatureHelp": "비워 두면 제공자의 기본값을 사용합니다. 설정하려면 선택한 모델에서 지원하는 값을 입력하세요.",
       "providers": {
         "openaiCompatible": {
           "title": "OpenAI 호환",
@@ -88,6 +102,21 @@
     "title": "1. 연구 주제",
     "inputTitle": "연구 주제",
     "placeholder": "무엇이든 연구하고 싶은 주제를 입력하세요...",
+    "examples": {
+      "label": "예시 주제 사용하기",
+      "homeHeating": {
+        "label": "가정 난방 비용",
+        "prompt": "영국에서 공기열 히트펌프와 가스 보일러를 사용할 때 드는 10년간의 비용을 비교해 주세요. 설치비, 에너지 비용, 유지보수비를 나누어 계산하고 에너지 가격과 보조금에 관한 가정을 밝혀 주세요."
+      },
+      "hybridWork": {
+        "label": "하이브리드 근무",
+        "prompt": "2020년 이후 발표된 연구를 바탕으로 하이브리드 근무가 직원의 생산성과 근속률에 어떤 영향을 미치는지 검토해 주세요. 실제 측정 결과와 직원 설문 결과를 구분하고 연구 결과가 엇갈리는 부분을 설명해 주세요."
+      },
+      "cityTrees": {
+        "label": "가로수와 도시의 더위",
+        "prompt": "인구 밀도가 높은 도시에서 가로수가 여름 기온에 어떤 영향을 미치는지 조사해 주세요. 세 도시의 연구 결과를 비교하고 그늘, 나무가 덮는 면적, 지역 기후가 결과에 어떤 영향을 주는지 설명해 주세요."
+      }
+    },
     "numOfQuestions": "질문 수",
     "numOfQuestionsHelp": "명확히 하기 위한 후속 질문의 개수입니다.",
     "depth": "깊이(Depth)",
@@ -150,6 +179,20 @@
     "generating": "생성 중...",
     "nodeFailed": "검색 실패",
     "nodeFailedToast": "검색 노드 \"{label}\"가 실패했습니다",
+    "searchFailures": {
+      "timeout": {
+        "title": "검색 시간 초과",
+        "description": "검색 서비스의 응답이 지연되었습니다. 다시 시도해 주세요."
+      },
+      "rate_limit": {
+        "title": "검색 요청 한도 초과",
+        "description": "잠시 기다린 후 다시 검색해 주세요."
+      },
+      "authentication": {
+        "title": "검색 서비스 접근 거부",
+        "description": "검색 서비스의 API 키와 권한을 확인한 후 다시 시도해 주세요."
+      }
+    },
     "followUpQuestions": "후속 질문",
     "retry": "재시도",
     "noSearchResult": "검색 결과를 찾을 수 없습니다"

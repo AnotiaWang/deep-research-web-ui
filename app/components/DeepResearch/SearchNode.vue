@@ -1,12 +1,28 @@
 <script setup lang="ts">
   import { Handle, Position } from '@vue-flow/core'
   import type { ButtonProps } from '@nuxt/ui'
+  import type { SearchFailureReason } from '~~/shared/utils/search-failure'
   import type { SearchNodeData } from './SearchFlow.vue'
 
   const props = defineProps<{
     data: SearchNodeData
     selected?: boolean
   }>()
+  const { t } = useI18n()
+
+  const failureIcons: Record<SearchFailureReason, string> = {
+    timeout: 'i-lucide-clock-alert',
+    rate_limit: 'i-lucide-gauge',
+    authentication: 'i-lucide-key-round',
+  }
+
+  const statusLabel = computed(() => {
+    if (props.data.status === 'no_evidence') return t('searchAssessment.title')
+    if (props.data.status !== 'error') return
+    return props.data.searchFailureReason
+      ? t(`webBrowsing.searchFailures.${props.data.searchFailureReason}.title`)
+      : t('webBrowsing.nodeFailed')
+  })
 
   const theme = computed(() => {
     const result = {
@@ -49,7 +65,9 @@
         result.color = 'neutral'
         break
       case 'error':
-        result.icon = 'i-lucide-octagon-x'
+        result.icon = props.data.searchFailureReason
+          ? failureIcons[props.data.searchFailureReason]
+          : 'i-lucide-octagon-x'
         result.color = 'error'
         break
     }
@@ -64,6 +82,8 @@
     :color="selected ? 'primary' : theme.color"
     :variant="selected ? 'soft' : 'outline'"
     :icon="theme.icon"
+    :title="statusLabel"
+    :aria-label="statusLabel ? `${data.title}, ${statusLabel}` : undefined"
     size="sm"
   >
     <Handle type="target" :position="Position.Left" />

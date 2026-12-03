@@ -230,6 +230,59 @@ describe('structured search execution', () => {
     )
   })
 
+  it('distinguishes upstream search failures without forwarding provider details', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const cases = [
+      [new DOMException('private provider timeout', 'TimeoutError'), 'timeout'],
+      [Object.assign(new Error('private provider timeout'), { code: 'ECONNABORTED' }), 'timeout'],
+      [Object.assign(new Error('private gateway failure'), { statusCode: 504 }), 'timeout'],
+      [
+        new Error('private wrapper detail', {
+          cause: Object.assign(new Error('private provider rate limit'), {
+            response: { status: 429 },
+          }),
+        }),
+        'rate_limit',
+      ],
+      [Object.assign(new Error('private provider key'), { status: 403 }), 'authentication'],
+    ] as const
+
+    for (const [failure, searchFailureReason] of cases) {
+      mockModel([{ queries: [plan] }])
+      let searches = 0
+      const { steps } = await run(async () => {
+        searches++
+        throw failure
+      })
+      assert.equal(searches, 1)
+      assert.equal(
+        steps.some((step) => step.type === 'no_evidence'),
+        false,
+      )
+      assert.deepEqual(
+        steps.find((step) => step.type === 'error'),
+        {
+          type: 'error',
+          nodeId: '0-0',
+          message: 'The search provider request failed.',
+          searchFailureReason,
+        },
+      )
+    }
+  })
+
+  it('retains the redacted generic message for an unclassified search failure', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    mockModel([{ queries: [plan] }])
+    const { steps } = await run(async () => {
+      throw new Error('Search failed with Bearer test-key-for-redaction')
+    })
+
+    const failure = steps.find((step) => step.type === 'error')
+    assert.equal(failure?.searchFailureReason, undefined)
+    assert.equal(failure?.message, 'Search failed with Bearer [redacted]')
+  })
+
   it('does not accept fabricated quotes or repeatedly send the same query', async () => {
     mockModel([
       { queries: [plan] },

@@ -21,7 +21,21 @@
       "contextSize": "上下文长度",
       "contextSizeHelp": "发送给模型的最大 token 数量，不能超过模型本身支持的上下文长度。",
       "maxOutputTokens": "最大输出长度",
-      "maxOutputTokensHelp": "模型单次最多生成的 token 数，包含思考内容。留空则由服务商决定（推理模型建议留空）。",
+      "maxOutputTokensHelp": "是否计入思考内容由服务商决定。留空使用服务商的默认上限。",
+      "reasoningEffort": "推理强度",
+      "reasoningEffortHelp": "请选择模型和服务商支持的档位。同一模型通过不同渠道调用时，支持的档位可能不同。",
+      "reasoningEfforts": {
+        "default": "服务商默认",
+        "none": "关闭",
+        "minimal": "极低",
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "xhigh": "极高",
+        "max": "最高"
+      },
+      "temperature": "采样温度",
+      "temperatureHelp": "留空时使用服务商默认值。如需设置，请填写所选模型支持的数值。",
       "providers": {
         "openaiCompatible": {
           "title": "OpenAI Compatible",
@@ -88,6 +102,21 @@
     "title": "1. 研究主题",
     "inputTitle": "研究主题",
     "placeholder": "任何你想了解的内容...",
+    "examples": {
+      "label": "试试这些研究主题",
+      "homeHeating": {
+        "label": "家庭供暖成本",
+        "prompt": "比较英国使用空气源热泵和燃气锅炉供暖的十年总成本。分别估算安装、能源和维护开支，并说明能源价格与补贴的假设。"
+      },
+      "hybridWork": {
+        "label": "混合办公",
+        "prompt": "梳理 2020 年以来关于混合办公如何影响员工生产力和留任率的研究。区分实际测量结果和员工问卷反馈，并说明不同研究的结论有哪些分歧。"
+      },
+      "cityTrees": {
+        "label": "行道树与城市降温",
+        "prompt": "调查行道树如何影响高密度城市的夏季气温。比较三个城市的实证研究，并说明树荫、树冠覆盖率和当地气候如何影响降温效果。"
+      }
+    },
     "numOfQuestions": "问题数量",
     "numOfQuestionsHelp": "AI 询问你的问题数量。这些问题能让 AI 更好地了解你的研究目标。",
     "depth": "研究深度 (Depth)",
@@ -149,6 +178,20 @@
     "learnings": "结论",
     "generating": "生成中...",
     "nodeFailed": "搜索失败",
+    "searchFailures": {
+      "timeout": {
+        "title": "搜索超时",
+        "description": "搜索服务未能及时响应，请重试。"
+      },
+      "rate_limit": {
+        "title": "搜索请求过于频繁",
+        "description": "请稍等片刻后重试。"
+      },
+      "authentication": {
+        "title": "搜索服务拒绝访问",
+        "description": "请检查搜索服务的 API 密钥和权限后再重试。"
+      }
+    },
     "nodeFailedToast": "搜索步骤 “{label}” 失败",
     "followUpQuestions": "后续问题",
     "retry": "重试",

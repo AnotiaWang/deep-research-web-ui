@@ -1,5 +1,6 @@
 import { writeFinalReport } from '~~/lib/core/report'
 import type { ConfigAi } from '~~/shared/types/config'
+import { parseAiReasoningEffort, parseAiTemperature } from '~~/shared/utils/ai-model-settings'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
 import { z } from 'zod'
 import { researchLearningSchema } from '~~/shared/utils/research-learning'
@@ -43,6 +44,8 @@ export default defineEventHandler(async (event) => {
     model: runtimeConfig.public.aiModel,
     contextSize: runtimeConfig.public.aiContextSize,
     maxOutputTokens: runtimeConfig.public.aiMaxOutputTokens || undefined,
+    reasoningEffort: parseAiReasoningEffort(runtimeConfig.public.aiReasoningEffort),
+    temperature: parseAiTemperature(runtimeConfig.public.aiTemperature),
     fetch: getServerProxyFetch(proxyEnvFromRuntimeConfig(runtimeConfig)),
   }
 

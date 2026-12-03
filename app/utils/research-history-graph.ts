@@ -5,6 +5,7 @@ import {
   type SearchLimitation,
 } from '~~/shared/utils/search-plan'
 import { researchLearningSchema } from '~~/shared/utils/research-learning'
+import { searchFailureReasonSchema } from '~~/shared/utils/search-failure'
 import { z } from 'zod'
 import { createFlowEdge, createFlowNode } from '~/utils/research-graph'
 import { parentNodeId } from '~/utils/tree-node'
@@ -45,6 +46,7 @@ export const researchHistoryGraphNodeSchema = z.object({
   learnings: z.array(researchLearningSchema).optional(),
   status: researchHistoryNodeStatusSchema.optional(),
   error: z.string().optional(),
+  searchFailureReason: searchFailureReasonSchema.optional(),
 })
 
 export const researchHistoryGraphSchema = z.object({
@@ -55,6 +57,7 @@ export const researchHistoryGraphSchema = z.object({
 export type FlowSearchNodeData = {
   title: string
   status?: ResearchHistoryGraphNode['status']
+  searchFailureReason?: ResearchHistoryGraphNode['searchFailureReason']
 }
 
 export function serializeResearchHistoryNode(node: {
@@ -77,6 +80,7 @@ export function serializeResearchHistoryNode(node: {
   learnings?: ResearchHistoryGraphNode['learnings']
   status?: ResearchHistoryGraphNode['status']
   error?: string
+  searchFailureReason?: ResearchHistoryGraphNode['searchFailureReason']
 }): ResearchHistoryGraphNode {
   return {
     id: node.id,
@@ -107,6 +111,7 @@ export function serializeResearchHistoryNode(node: {
     learnings: node.learnings?.map((learning) => ({ ...learning })),
     status: node.status,
     error: node.error,
+    ...(node.searchFailureReason ? { searchFailureReason: node.searchFailureReason } : {}),
   }
 }
 
@@ -125,6 +130,7 @@ export function projectFlowFromHistoryNodes(nodes: ResearchHistoryGraphNode[]) {
     createFlowNode<FlowSearchNodeData>(node.id, {
       title: node.label || (node.id === '0' ? 'Start' : ''),
       status: node.status,
+      searchFailureReason: node.searchFailureReason,
     }),
   )
 
