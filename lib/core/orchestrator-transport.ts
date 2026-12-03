@@ -163,6 +163,26 @@ type CompletedTurn = {
 
 type TurnStream = AsyncGenerator<OrchestratorTransportEvent, CompletedTurn | undefined>
 
+function addDeepSeekToolReasoning(message: CoreMessage): CoreMessage {
+  if (message.role !== 'assistant' || typeof message.content === 'string') return message
+  if (!message.content.some((part) => part.type === 'tool-call')) return message
+  const reasoning = message.content
+    .flatMap((part) => (part.type === 'reasoning' ? [part.text] : []))
+    .join('')
+  if (!reasoning) return message
+  // The compatibility adapter serializes message metadata but skips reasoning parts.
+  return {
+    ...message,
+    providerOptions: {
+      ...message.providerOptions,
+      openaiCompatible: {
+        ...message.providerOptions?.openaiCompatible,
+        reasoning_content: reasoning,
+      },
+    },
+  }
+}
+
 export function createOrchestratorTransport(
   {
     aiConfig,
@@ -240,11 +260,17 @@ export function createOrchestratorTransport(
       return
     }
 
+    const { messages } = await stream.response
     return {
       value: finished
         ? { ...finished, decision: 'finish', nextTasks: [] }
         : { decision: 'continue', gaps: [], nextTasks },
-      messages: [userMessage, ...(await stream.response).messages],
+      messages: [
+        userMessage,
+        ...(params.model.provider === 'deepseek.chat'
+          ? messages.map(addDeepSeekToolReasoning)
+          : messages),
+      ],
       toolCalls,
     }
   }

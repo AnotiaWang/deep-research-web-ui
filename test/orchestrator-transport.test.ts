@@ -222,6 +222,61 @@ describe('native orchestrator transport', () => {
     )
   })
 
+  it('resends DeepSeek tool reasoning in the actual provider request', async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = []
+    const model = 'deepseek-v4-pro'
+    const reasoning = 'Check the missing evidence before planning.'
+    const transport = createOrchestratorTransport({
+      aiConfig: {
+        provider: 'deepseek',
+        model,
+        apiKey: 'test-key',
+        async fetch(_url, init) {
+          requests.push(JSON.parse(String(init?.body)))
+          const first = requests.length === 1
+          const parts = [
+            { delta: { reasoning_content: reasoning }, finish_reason: null },
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: first ? 'search-1' : 'finish-1',
+                    type: 'function',
+                    function: {
+                      name: first ? 'plan_search' : 'finish_research',
+                      arguments: JSON.stringify(first ? search : {}),
+                    },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+            { delta: {}, finish_reason: 'tool_calls' },
+          ]
+          const chunks = parts.map(
+            (part) =>
+              `data: ${JSON.stringify({ id: 'mock', created: 1, model, choices: [{ index: 0, ...part }] })}\n\n`,
+          )
+          return new Response(chunks.join('') + 'data: [DONE]\n\n', {
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        },
+      },
+      system,
+    })
+    const first = transport.runTurn(turnInput)
+    assert.equal((await collect(first.events)).at(-1)?.type, 'decision')
+    const second = transport.runTurn({ ...turnInput, messages: first.getMessagesToAppend() })
+    assert.deepEqual((await collect(second.events)).at(-1), {
+      type: 'decision',
+      value: finishDecision,
+    })
+    const assistant = requests[1]?.messages.find(({ role }) => role === 'assistant')
+    assert.equal(assistant?.reasoning_content, reasoning)
+    assert.ok(Array.isArray(assistant?.tool_calls))
+  })
+
   it('maps a finish call and omits read_sources with reading disabled', async () => {
     const finish = { stopReason: 'Enough evidence.', gaps: ['Regional differences'] }
     const { transport, requests } = mockTransport({ mode: 'tools', canRead: false }, [
