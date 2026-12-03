@@ -20,6 +20,7 @@ export interface ResearchHistoryGraphNode {
   id: string
   label: string
   researchGoal?: string
+  researchRound?: number
   searchPlan?: SearchPlan
   searchAttempt?: number
   searchAssessment?: SearchAssessment

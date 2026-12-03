@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises'
 import { afterEach, describe, it } from 'node:test'
 import type { LanguageModelV1StreamPart } from 'ai'
 import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
+import { resolveResearchRetryDepth } from '../app/utils/research-retry.ts'
 import { deepResearch, type ResearchStep } from '../lib/core/deep-research.ts'
 import type { WebSearchFunction } from '../lib/core/web-search.ts'
 
@@ -294,6 +295,10 @@ describe('research agent loop', () => {
       [combined, `${anchor}-0`, anchor],
       [details, `${anchor}-0-0`, `${anchor}-0`],
     ])
+    assert.deepEqual(
+      steps.filter((step) => step.type === 'generating_query').map((step) => step.researchRound),
+      [3, 4],
+    )
     assert.equal(steps[0]?.type, 'searching')
     assert.equal(steps[0]?.nodeId, anchor)
     assert.ok(steps.every((step) => step.type !== 'complete' && step.type !== 'error'))
@@ -303,6 +308,33 @@ describe('research agent loop', () => {
     assert.match(calls[4]!.at(-1)!, /"includeDomains":\["example.com"\]/)
     assert.equal(result.learnings[0]?.learning, 'Previous verified finding')
     assert.equal(result.learnings.length, 4)
+  })
+
+  it('retries a root-attached final-round node without calling the reflector', async () => {
+    mockModel([
+      respond(planning(schedule)),
+      extractCurrentSearch,
+      respond(continuation(nextTask(combined, '0'))),
+      extractCurrentSearch,
+    ])
+    const original = await run({ maxDepth: 2 })
+    const node = original.steps.find(
+      (step) => step.type === 'generating_query' && step.result.query === combined,
+    )
+    assert.ok(node?.type === 'generating_query')
+    assert.equal(node.parentNodeId, '0')
+    assert.equal(node.researchRound, 2)
+
+    const calls = mockModel([extractCurrentSearch])
+    const retryNode = { id: node.nodeId, label: combined, researchRound: node.researchRound }
+    const retry = await run({
+      maxDepth: 2,
+      retryNode,
+      currentDepth: resolveResearchRetryDepth(retryNode),
+    })
+    assert.deepEqual(retry.searches, [combined])
+    assert.equal(calls.length, 1)
+    assert.ok(retry.steps.every((step) => step.type !== 'error'))
   })
 
   it('can recover evidence from a new child when the retried node has no evidence', async () => {

@@ -6,6 +6,7 @@ import {
 } from '~~/shared/utils/search-plan'
 import { researchLearningSchema } from '~~/shared/utils/research-learning'
 import { searchFailureReasonSchema } from '~~/shared/utils/search-failure'
+import { researchInputLimits } from '~~/shared/utils/research-input'
 import { z } from 'zod'
 import { createFlowEdge, createFlowNode } from '~/utils/research-graph'
 import { parentNodeId } from '~/utils/tree-node'
@@ -36,6 +37,12 @@ export const researchHistoryGraphNodeSchema = z.object({
   id: z.string().min(1),
   label: z.string(),
   researchGoal: z.string().optional(),
+  researchRound: z
+    .number()
+    .int()
+    .min(researchInputLimits.depth.min)
+    .max(researchInputLimits.depth.max)
+    .optional(),
   searchPlan: searchPlanSchema.optional(),
   searchAssessment: searchAssessmentSchema.optional(),
   searchAttempt: z.number().int().min(1).max(2).optional(),
@@ -64,6 +71,7 @@ export function serializeResearchHistoryNode(node: {
   id: string
   label: string
   researchGoal?: string
+  researchRound?: number
   searchPlan?: SearchPlan
   searchAttempt?: number
   searchAssessment?: SearchAssessment
@@ -86,6 +94,7 @@ export function serializeResearchHistoryNode(node: {
     id: node.id,
     label: node.label,
     researchGoal: node.researchGoal,
+    ...(node.researchRound !== undefined && { researchRound: node.researchRound }),
     ...(node.searchPlan
       ? {
           searchPlan: {

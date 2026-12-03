@@ -1,4 +1,4 @@
-import { isChildNode } from '~/utils/tree-node'
+import { isChildNode, nodeDepth, parentNodeId } from '~/utils/tree-node'
 import type { ResearchLearning } from '~~/shared/types/research-session'
 
 export function resolveResearchRetryQuery(
@@ -6,6 +6,11 @@ export function resolveResearchRetryQuery(
   retryNode: { id: string; label: string },
 ) {
   return retryNode.id === '0' ? originalQuery : retryNode.label
+}
+
+export function resolveResearchRetryDepth(retryNode: { id: string; researchRound?: number }) {
+  const parentId = parentNodeId(retryNode.id)
+  return retryNode.researchRound ?? (parentId ? nodeDepth(parentId) : 1)
 }
 
 export function hasResearchRetryEvidence(

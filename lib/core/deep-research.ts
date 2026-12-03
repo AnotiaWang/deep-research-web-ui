@@ -50,6 +50,7 @@ export type ResearchStep =
       result: PartialSearchQuery
       nodeId: string
       parentNodeId?: string
+      researchRound?: number
     }
   | { type: 'generating_query_reasoning'; delta: string; nodeId: string }
   | {
@@ -197,6 +198,7 @@ export async function deepResearch({
   const constraintsForParent = (parentId: string) =>
     executedPlans.get(parentId) ?? anchorConstraints
   let errorNodeId = anchorNodeId
+  const currentResearchRound = () => currentDepth + blackboard.round - 1
 
   async function runRound(tasks: ResearchNodeTask[]) {
     const executedCount = blackboard.getExecutedTasks().length
@@ -245,6 +247,7 @@ export async function deepResearch({
           result: task,
           nodeId: task.nodeId,
           parentNodeId: task.parentNodeId,
+          researchRound: currentResearchRound(),
         })
         progress({ type: 'node_complete', nodeId: anchorNodeId })
         initialTasks = [task]
@@ -274,6 +277,7 @@ export async function deepResearch({
             signal,
           },
           progress,
+          currentResearchRound(),
         )
       }
     }
@@ -338,6 +342,7 @@ export async function deepResearch({
             result: task,
             nodeId: task.nodeId,
             parentNodeId: task.parentNodeId,
+            researchRound: currentResearchRound(),
           })
           progress({
             type: 'generated_query',
@@ -400,6 +405,7 @@ async function generateInitialTasks(
   blackboard: ReturnType<typeof createResearchBlackboard>,
   options: Parameters<typeof generateSearchQueries>[0] & { numQueries: number },
   progress: ResearchRuntime['progress'],
+  researchRound: number,
 ): Promise<ResearchNodeTask[]> {
   const { anchorNodeId } = blackboard
   const addresses = new Map<number, ReturnType<typeof blackboard.allocateChildNodeId>>()
@@ -423,7 +429,7 @@ async function generateInitialTasks(
           addresses.set(index, address)
         }
         const task = { ...candidate, ...address, query }
-        progress({ type: 'generating_query', result: task, ...address })
+        progress({ type: 'generating_query', result: task, ...address, researchRound })
         tasks.push(task)
       }
     } else if (chunk.type === 'reasoning') {

@@ -14,7 +14,11 @@
   import type { Ref } from 'vue'
   import { useServerMode } from '~/composables/useServerMode'
   import { collectResearchResult } from '~/utils/research-result'
-  import { hasResearchRetryEvidence, resolveResearchRetryQuery } from '~/utils/research-retry'
+  import {
+    hasResearchRetryEvidence,
+    resolveResearchRetryDepth,
+    resolveResearchRetryQuery,
+  } from '~/utils/research-retry'
   import { createFlowNode } from '~/utils/research-graph'
   import {
     createResearchHistoryGraph,
@@ -37,6 +41,7 @@
     label: string
     /** The research goal of this node. Generated from parent node. */
     researchGoal?: string
+    researchRound?: number
     searchPlan?: SearchPlan
     searchAttempt?: number
     searchAssessment?: SearchAssessment
@@ -164,6 +169,7 @@
         if (!isRootNode(node.id)) {
           node.label = step.result.query ?? ''
           node.researchGoal = step.result.researchGoal
+          node.researchRound = step.researchRound ?? node.researchRound
         }
         break
       }
@@ -333,11 +339,10 @@
 
       if (retryNode) {
         query = resolveResearchRetryQuery(originalQuery, retryNode)
-        // Set the search depth and breadth to its parent's
+        // Graph ancestry still determines retry breadth. The original round determines depth.
         if (!isRootNode(retryNode.id)) {
-          const parentId = parentNodeId(retryNode.id)!
-          currentDepth = nodeDepth(parentId)
-          breadth = searchBreadth(breadth, parentId)
+          currentDepth = resolveResearchRetryDepth(retryNode)
+          breadth = searchBreadth(breadth, parentNodeId(retryNode.id)!)
         }
         // Collect all parent nodes' learnings and visitedUrls
         const parentNodes = nodes.value.filter((n) => isParentNode(n.id, retryNode.id))
