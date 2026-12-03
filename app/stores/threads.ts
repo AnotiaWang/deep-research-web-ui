@@ -406,7 +406,7 @@ export const useThreadsStore = defineStore('threads', () => {
     )
     const link = document.createElement('a')
     link.href = url
-    link.download = `research-${id.replace(/[^a-z0-9_-]/gi, '_')}.json`
+    link.download = `deepfolio-${id.replace(/[^a-z0-9_-]/gi, '_')}.json`
     document.body.appendChild(link)
     link.click()
     link.remove()

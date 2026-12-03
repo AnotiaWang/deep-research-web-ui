@@ -117,9 +117,7 @@ it('loads the anonymous server provider, maps useful results, and reuses researc
     assert.equal(calls[2]!.rpc.params.arguments.full_content, true)
     assert.deepEqual(calls[2]!.rpc.params.arguments.urls, [source.url])
     assert.ok(
-      calls.every(
-        ({ headers }) => headers.get('User-Agent') === `deep-research-web-ui/${project.version}`,
-      ),
+      calls.every(({ headers }) => headers.get('User-Agent') === `deepfolio/${project.version}`),
     )
     const ids = calls.map(({ rpc }) => rpc.params.arguments.session_id)
     assert.match(ids[0], /^[0-9a-f-]{36}$/)
@@ -320,10 +318,7 @@ it('routes the server provider through the configured proxy with attribution and
     )
     assert.equal(tool.proxy.host, 'proxy.example')
     assert.equal(tool.proxy.port, 8080)
-    assert.equal(
-      new Headers(tool.headers).get('User-Agent'),
-      `deep-research-web-ui/${project.version}`,
-    )
+    assert.equal(new Headers(tool.headers).get('User-Agent'), `deepfolio/${project.version}`)
     assert.equal(tool.maxRedirects, 0)
     assert.equal(tool.responseType, 'stream')
   } finally {

@@ -1,5 +1,5 @@
 {
-  "name": "deep-research-web",
+  "name": "deepfolio",
   "buildCommand": "npx --yes --package=node@24.22.3 --package=pnpm@9.15.9 -- pnpm generate:optimize",
   "installCommand": "npx --yes --package=node@24.22.3 --package=pnpm@9.15.9 -- pnpm install --frozen-lockfile",
   "outputDirectory": ".output/public",

@@ -14,7 +14,12 @@
   const uiLocale = computed(() => uiLocales[locale.value as keyof typeof uiLocales] ?? en)
 
   useHead({
-    title: 'Deep Research Web UI',
+    title: 'DeepFolio',
+    meta: [{ name: 'description', content: 'DeepFolio — Open-source Deep Research Workbench' }],
+    link: [
+      { rel: 'icon', type: 'image/x-icon', href: '/favicon.ico' },
+      { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg', sizes: 'any' },
+    ],
     script: [
       // Anonymous analytics
       {

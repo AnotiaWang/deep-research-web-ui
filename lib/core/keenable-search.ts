@@ -17,7 +17,7 @@ import type { WebSearchResult } from '~~/shared/types/types'
  * Ref: https://docs.keenable.ai/api-reference/fetch-post
  */
 export const KEENABLE_API_BASE = 'https://api.keenable.ai/v1'
-const KEENABLE_APP_TITLE = 'deep-research-web-ui'
+const KEENABLE_APP_TITLE = 'deepfolio'
 const MAX_RESULTS = 50
 const READ_TIMEOUT_MS = 15_000
 

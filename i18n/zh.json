@@ -11,7 +11,7 @@
   "invalidStructuredOutput": "模型返回的内容无效或不完整，无法解析。请尝试换一个更大或者更“聪明”的模型。",
   "truncatedStructuredOutput": "模型输出达到 token 上限，未能完整返回。推理模型的思考内容也计入该上限，请在设置中调高或清空「最大输出长度」，或调高服务商侧的限制。",
   "index": {
-    "projectDescription": "Deep Research 是一个 AI 研究助手：给定一个问题，它会自动规划网络搜索、多轮深入挖掘、对照真实来源核验结论，并生成带引用的研究报告。\nAI 回答支持流式实时反馈，搜索过程会以树状结构可视化展示。\n在客户端模式下，所有 API 请求均直接从浏览器发出，不会存储任何远程数据。",
+    "projectDescription": "DeepFolio 是一个 AI 研究助手：给定一个问题，它会自动规划网络搜索、多轮深入挖掘、对照真实来源核验结论，并生成带引用的研究报告。\nAI 回答支持流式实时反馈，搜索过程会以树状结构可视化展示。\n在客户端模式下，所有 API 请求均直接从浏览器发出，不会存储任何远程数据。",
     "missingConfigTitle": "需要配置 API",
     "missingConfigDescription": "本项目需要您自备 AI 和联网搜索服务的配置 (Bring Your Own Key)"
   },

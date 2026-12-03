@@ -637,7 +637,7 @@ describe('serply provider', () => {
       assert.equal(requestedUrl?.searchParams.get('q'), 'nuxt (site:nuxt.com OR site:github.com)')
       assert.equal(requestedUrl?.searchParams.get('num'), '10')
       assert.equal(requestedHeaders['X-Api-Key'], 'test-only')
-      assert.equal(requestedHeaders['User-Agent'], 'deep-research-web-ui')
+      assert.equal(requestedHeaders['User-Agent'], 'deepfolio')
       assert.equal(results.length, 11)
       assert.deepEqual(results[0], {
         content: 'Snippet 0',
@@ -752,7 +752,7 @@ describe('keenable provider', () => {
       })
       assert.equal(requestedUrl?.href, 'https://api.keenable.ai/v1/search/public')
       assert.equal(requestInit.method, 'POST')
-      assert.equal(requestInit.headers['X-Keenable-Title'], 'deep-research-web-ui')
+      assert.equal(requestInit.headers['X-Keenable-Title'], 'deepfolio')
       assert.equal(requestInit.headers['X-API-Key'], undefined)
       assert.deepEqual(JSON.parse(requestInit.body), {
         query: 'AI product launches',
@@ -842,7 +842,7 @@ describe('keenable provider', () => {
       assert.equal(requests[0]?.url.search, '')
       assert.equal(requests[0]?.method, 'POST')
       assert.deepEqual(JSON.parse(requests[0]!.body!), { urls: ['https://example.com/a'] })
-      assert.equal(requests[0]?.headers['X-Keenable-Title'], 'deep-research-web-ui')
+      assert.equal(requests[0]?.headers['X-Keenable-Title'], 'deepfolio')
       assert.deepEqual(page, {
         url: 'https://example.com/a',
         finalUrl: 'https://example.com/final',

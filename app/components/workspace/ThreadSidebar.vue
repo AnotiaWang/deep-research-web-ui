@@ -217,7 +217,7 @@
       <div class="flex shrink-0 flex-col gap-2 p-3">
         <div class="flex h-7 items-center justify-between gap-2 px-1">
           <span class="font-[var(--ws-font-serif)] text-base font-semibold text-[var(--ws-ink)]">
-            Deep Research
+            DeepFolio
           </span>
           <UButton
             v-if="!inline"
@@ -456,7 +456,7 @@
     v-else
     v-model:open="open"
     side="left"
-    title="Deep Research"
+    title="DeepFolio"
     :ui="{ content: 'max-w-[min(85vw,300px)] lg:max-w-[280px] bg-[var(--ws-canvas)]' }"
   >
     <template #content>

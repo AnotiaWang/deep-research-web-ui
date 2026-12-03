@@ -128,7 +128,7 @@ it('uses keyless Keenable search and source reading without a key pool when no k
           url.origin === 'https://api.keenable.ai' &&
           url.pathname.endsWith('/public') &&
           !headers.has('X-API-Key') &&
-          headers.get('X-Keenable-Title') === 'deep-research-web-ui',
+          headers.get('X-Keenable-Title') === 'deepfolio',
       ),
     )
   } finally {

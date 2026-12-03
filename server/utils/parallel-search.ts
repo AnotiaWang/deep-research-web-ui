@@ -53,7 +53,7 @@ export function createParallelWebSearch(config: { fetch?: typeof fetch } = {}): 
   const sessionId = randomUUID()
   const callSignals = new AsyncLocalStorage<AbortSignal>()
   // Identify aggregate project usage; never add user or installation identifiers.
-  const userAgent = `deep-research-web-ui/${project.version}`
+  const userAgent = `deepfolio/${project.version}`
 
   type Connection = {
     client: Client
@@ -116,7 +116,7 @@ export function createParallelWebSearch(config: { fetch?: typeof fetch } = {}): 
       fetch: boundedFetch,
       requestInit: { headers: { 'User-Agent': userAgent }, redirect: 'error' },
     })
-    const client = new Client({ name: 'deep-research-web-ui', version: project.version })
+    const client = new Client({ name: 'deepfolio', version: project.version })
     // Unmatched protocol errors must fail active calls instead of waiting for timeout.
     client.onerror = (error) => {
       if (!callSignals.getStore()?.aborted) abort.abort(error)

@@ -1,12 +1,12 @@
-# Deep Research Web UI V2
+# DeepFolio
+
+**DeepFolio**（原 *Deep Research Web UI*）— **开源深度研究工作台**。从一个问题出发，边查证据边调整方向，最后得到一份可溯源、可修订的报告。
 
 [English](README.md) · **中文**
 
-一个开源的自主研究工作台：从一个问题出发，边查证据边调整方向，最后得到一份可溯源、可修订的报告。
-
 在线演示：<a href="https://deep-research.ataw.top" target="_blank">https://deep-research.ataw.top</a> · [自行部署](#部署)
 
-![Deep Research Web UI V2 工作台](docs/screenshots/workspace-zh.png)
+![DeepFolio 工作台](docs/screenshots/workspace-zh.png)
 
 ---
 
@@ -44,9 +44,9 @@
 
 [EdgeOne Pages](https://edgeone.ai/products/pages) 托管客户端模式的静态产物：
 
-[![Deploy with EdgeOne Pages](https://cdnstatic.tencentcs.com/edgeone/pages/deploy.svg)](https://edgeone.ai/pages/new?from=github&template=https://github.com/AnotiaWang/deep-research-web-ui&from=github)
+[![Deploy with EdgeOne Pages](https://cdnstatic.tencentcs.com/edgeone/pages/deploy.svg)](https://edgeone.ai/pages/new?from=github&template=https://github.com/AnotiaWang/deepfolio&from=github)
 
-[Railway](https://railway.com) 使用 `anotia/deep-research-web:latest` 启动单个无状态服务，自带 HTTPS 域名和健康检查，默认使用客户端模式。要切换到服务端模式，在服务中添加相应的[环境变量](#环境变量配置)。
+[Railway](https://railway.com) 使用 `anotia/deepfolio:latest` 启动单个无状态服务，自带 HTTPS 域名和健康检查，默认使用客户端模式。要切换到服务端模式，在服务中添加相应的[环境变量](#环境变量配置)。
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/deep-research-web-ui)
 
@@ -62,7 +62,7 @@ docker run -p 3000:3000 \
   -e NUXT_PUBLIC_AI_PROVIDER=openai-compatible \
   -e NUXT_PUBLIC_AI_MODEL=gpt-6-luna \
   -e NUXT_PUBLIC_WEB_SEARCH_PROVIDER=tavily \
-  anotia/deep-research-web:latest
+  anotia/deepfolio:latest
 ```
 
 也可以复制[配置模板](.env.example)，将 `NUXT_PUBLIC_SERVER_MODE` 设为 `true`，再填入服务商配置：
@@ -70,7 +70,7 @@ docker run -p 3000:3000 \
 ```bash
 cp .env.example .env
 # 启动容器前先编辑 .env。
-docker run -p 3000:3000 --env-file .env anotia/deep-research-web:latest
+docker run -p 3000:3000 --env-file .env anotia/deepfolio:latest
 ```
 
 启动后访问 <http://localhost:3000>。服务端模式部署到公网时，请设置 `NUXT_ACCESS_PASSWORD`，只允许持有访问密码的用户使用你配置的服务商密钥。
@@ -80,16 +80,16 @@ docker run -p 3000:3000 --env-file .env anotia/deep-research-web:latest
 启动已发布的镜像，打开 <http://localhost:3000>，然后在应用中填写服务商配置：
 
 ```bash
-docker run -p 3000:3000 --name deep-research-web -d anotia/deep-research-web:latest
+docker run -p 3000:3000 --name deepfolio -d anotia/deepfolio:latest
 ```
 
 也可以从源码构建镜像：
 
 ```bash
-git clone https://github.com/AnotiaWang/deep-research-web-ui
-cd deep-research-web-ui
-docker build -t deep-research-web .
-docker run -p 3000:3000 --name deep-research-web -d deep-research-web
+git clone https://github.com/AnotiaWang/deepfolio
+cd deepfolio
+docker build -t deepfolio .
+docker run -p 3000:3000 --name deepfolio -d deepfolio
 ```
 
 如果不运行后端，执行 `pnpm generate` 并发布 `.output/public` 即可。服务商端点需要允许浏览器直连。服务端模式依赖 Nuxt/Nitro 运行时，无法在纯静态托管环境中使用。
@@ -146,7 +146,7 @@ NUXT_PUBLIC_WEB_SEARCH_PROVIDER=parallel
 
 AI 服务商仍需按原有方式配置。Parallel 搜索无需 Parallel 账户或 API 密钥，不使用 `NUXT_WEB_SEARCH_API_KEY` 与 `NUXT_WEB_SEARCH_API_BASE`。未选择搜索服务商时仍默认使用 Tavily。
 
-此服务商通过 `https://search.parallel.ai/mcp` 使用免费、受速率限制的 [Parallel Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp)。搜索会向 Parallel 发送查询与搜索目标；按需读取页面会发送来源 URL。同一次研究的调用共用一个随机会话 ID。请求使用 `deep-research-web-ui/<应用版本>` 作为 User-Agent，便于 Parallel 统计项目的总体使用量。请参阅 Parallel 的[客户条款](https://parallel.ai/customer-terms)与[隐私政策](https://parallel.ai/privacy-policy)。
+此服务商通过 `https://search.parallel.ai/mcp` 使用免费、受速率限制的 [Parallel Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp)。搜索会向 Parallel 发送查询与搜索目标；按需读取页面会发送来源 URL。同一次研究的调用共用一个随机会话 ID。请求使用 `deepfolio/<应用版本>` 作为 User-Agent，便于 Parallel 统计项目的总体使用量。请参阅 Parallel 的[客户条款](https://parallel.ai/customer-terms)与[隐私政策](https://parallel.ai/privacy-policy)。
 
 公开的服务端部署共用一个出口 IP，因此所有用户共享匿名免费服务的速率限制。遇到限流时请降低并发数。
 
@@ -239,7 +239,7 @@ docker run -p 3000:3000 \
   -e NUXT_AI_API_KEY=你的AI-API密钥 \
   -e NUXT_WEB_SEARCH_API_KEY=你的搜索API密钥 \
   -e NUXT_PROXY_URL="$NUXT_PROXY_URL" \
-  anotia/deep-research-web:latest
+  anotia/deepfolio:latest
 ```
 
 凭证请到 [Helodata](https://helodata.com?ref=deepresearchwebui2) 控制台获取。地区、城市和粘性会话的用户名格式见 [Helodata 文档](https://docs.helodata.com/)。代理行为细节见 [出站代理（仅服务端模式）](#出站代理仅服务端模式)。
@@ -272,9 +272,9 @@ MIT 协议
 
 ## Star History
 
-如果这个工作台对你有帮助，欢迎在 GitHub 点个 Star。
+如果 DeepFolio 对你有帮助，欢迎[在 GitHub 点个 Star](https://github.com/AnotiaWang/deepfolio)。
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=AnotiaWang/deep-research-web-ui&type=Date)](https://star-history.dera.page/#AnotiaWang/deep-research-web-ui&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=AnotiaWang/deepfolio&type=Date)](https://star-history.dera.page/#AnotiaWang/deepfolio&Date)
 
 ## 鸣谢
 

@@ -1,12 +1,12 @@
-# Deep Research Web UI V2
+# DeepFolio
+
+**DeepFolio** *(formerly Deep Research Web UI)* — **Open-source Deep Research Workbench**. Ask a question, steer the investigation as evidence comes in, and get a cited report you can inspect and revise.
 
 **English** · [中文](README_zh.md)
 
-An open-source workspace for autonomous research: ask a question, steer the investigation as evidence comes in, and get a cited report you can inspect and revise.
-
 Live demo: <a href="https://deep-research.ataw.top" target="_blank">https://deep-research.ataw.top</a> · [Deploy your own](#deploy)
 
-![Deep Research Web UI V2 Workspace](docs/screenshots/workspace-en.png)
+![DeepFolio Workspace](docs/screenshots/workspace-en.png)
 
 ---
 
@@ -44,9 +44,9 @@ Use **Client Mode** for static hosting and personal API keys. Use **Server Mode*
 
 [EdgeOne Pages](https://edgeone.ai/products/pages) hosts the static Client Mode build:
 
-[![Deploy with EdgeOne Pages](https://cdnstatic.tencentcs.com/edgeone/pages/deploy.svg)](https://edgeone.ai/pages/new?from=github&template=https://github.com/AnotiaWang/deep-research-web-ui&from=github)
+[![Deploy with EdgeOne Pages](https://cdnstatic.tencentcs.com/edgeone/pages/deploy.svg)](https://edgeone.ai/pages/new?from=github&template=https://github.com/AnotiaWang/deepfolio&from=github)
 
-[Railway](https://railway.com) runs `anotia/deep-research-web:latest` as a single stateless service with an HTTPS domain and health check. It starts in Client Mode. To enable Server Mode, set the [environment variables](#environment-variables) on the service.
+[Railway](https://railway.com) runs `anotia/deepfolio:latest` as a single stateless service with an HTTPS domain and health check. It starts in Client Mode. To enable Server Mode, set the [environment variables](#environment-variables) on the service.
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/deep-research-web-ui)
 
@@ -62,7 +62,7 @@ docker run -p 3000:3000 \
   -e NUXT_PUBLIC_AI_PROVIDER=openai-compatible \
   -e NUXT_PUBLIC_AI_MODEL=gpt-6-luna \
   -e NUXT_PUBLIC_WEB_SEARCH_PROVIDER=tavily \
-  anotia/deep-research-web:latest
+  anotia/deepfolio:latest
 ```
 
 Or copy the [configuration template](.env.example), set `NUXT_PUBLIC_SERVER_MODE=true`, and fill in your provider settings:
@@ -70,7 +70,7 @@ Or copy the [configuration template](.env.example), set `NUXT_PUBLIC_SERVER_MODE
 ```bash
 cp .env.example .env
 # Edit .env before starting the container.
-docker run -p 3000:3000 --env-file .env anotia/deep-research-web:latest
+docker run -p 3000:3000 --env-file .env anotia/deepfolio:latest
 ```
 
 Open <http://localhost:3000>. Set `NUXT_ACCESS_PASSWORD` for a publicly reachable Server Mode deployment so only visitors with the password can use your provider keys.
@@ -80,16 +80,16 @@ Open <http://localhost:3000>. Set `NUXT_ACCESS_PASSWORD` for a publicly reachabl
 Start the published image, open <http://localhost:3000>, and enter your provider settings in the app:
 
 ```bash
-docker run -p 3000:3000 --name deep-research-web -d anotia/deep-research-web:latest
+docker run -p 3000:3000 --name deepfolio -d anotia/deepfolio:latest
 ```
 
 To build the image from source:
 
 ```bash
-git clone https://github.com/AnotiaWang/deep-research-web-ui
-cd deep-research-web-ui
-docker build -t deep-research-web .
-docker run -p 3000:3000 --name deep-research-web -d deep-research-web
+git clone https://github.com/AnotiaWang/deepfolio
+cd deepfolio
+docker build -t deepfolio .
+docker run -p 3000:3000 --name deepfolio -d deepfolio
 ```
 
 For a backend-free deployment, run `pnpm generate` and publish `.output/public`. Provider endpoints must support direct browser requests. Server Mode requires a live Nuxt/Nitro runtime and cannot run on static hosting.
@@ -146,7 +146,7 @@ NUXT_PUBLIC_WEB_SEARCH_PROVIDER=parallel
 
 Keep your AI provider configured as usual. Parallel search needs no Parallel account or API key and does not use `NUXT_WEB_SEARCH_API_KEY` or `NUXT_WEB_SEARCH_API_BASE`. Tavily remains the default when no search provider is selected.
 
-This provider uses the free, rate-limited [Parallel Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp) at `https://search.parallel.ai/mcp`. Searches send queries and objectives to Parallel; on-demand page reading sends source URLs. Related calls share a random research session ID. Requests include `deep-research-web-ui/<app version>` as their User-Agent so Parallel can measure aggregate project usage. See Parallel's [Customer Terms](https://parallel.ai/customer-terms) and [Privacy Policy](https://parallel.ai/privacy-policy).
+This provider uses the free, rate-limited [Parallel Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp) at `https://search.parallel.ai/mcp`. Searches send queries and objectives to Parallel; on-demand page reading sends source URLs. Related calls share a random research session ID. Requests include `deepfolio/<app version>` as their User-Agent so Parallel can measure aggregate project usage. See Parallel's [Customer Terms](https://parallel.ai/customer-terms) and [Privacy Policy](https://parallel.ai/privacy-policy).
 
 Public Server Mode deployments share one outbound IP, so users share the anonymous free-tier rate limits. Reduce concurrency if requests are rate-limited.
 
@@ -239,7 +239,7 @@ docker run -p 3000:3000 \
   -e NUXT_AI_API_KEY=your-ai-api-key \
   -e NUXT_WEB_SEARCH_API_KEY=your-search-api-key \
   -e NUXT_PROXY_URL="$NUXT_PROXY_URL" \
-  anotia/deep-research-web:latest
+  anotia/deepfolio:latest
 ```
 
 Get credentials from your [Helodata](https://helodata.com?ref=deepresearchwebui2) dashboard. See [Helodata docs](https://docs.helodata.com/) for region / city / sticky-session username format. For proxy behavior details, see [Outbound proxy (Server Mode only)](#outbound-proxy-server-mode-only).
@@ -272,9 +272,9 @@ MIT
 
 ## Star History
 
-If this workspace is useful to you, give the project a star on GitHub.
+If DeepFolio is useful to you, [give it a star on GitHub](https://github.com/AnotiaWang/deepfolio).
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=AnotiaWang/deep-research-web-ui&type=Date)](https://star-history.dera.page/#AnotiaWang/deep-research-web-ui&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=AnotiaWang/deepfolio&type=Date)](https://star-history.dera.page/#AnotiaWang/deepfolio&Date)
 
 ## Acknowledgements
 

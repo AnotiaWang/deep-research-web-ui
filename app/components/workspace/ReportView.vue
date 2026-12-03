@@ -131,7 +131,8 @@
       const blob = new Blob([exportMarkdown.value], { type: 'text/markdown;charset=utf-8' })
       url = URL.createObjectURL(blob)
       anchor.href = url
-      anchor.download = `research-report-${new Date().toISOString().slice(0, 10)}.md`
+      const date = new Date().toISOString().slice(0, 10)
+      anchor.download = `deepfolio-report-${date}.md`
       document.body.appendChild(anchor)
       anchor.click()
     } catch {

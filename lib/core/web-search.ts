@@ -491,7 +491,7 @@ async function searchWithSerply(
         'X-Api-Key': apiKey,
         Accept: 'application/json',
         // Browsers drop this header; the server route sends it as-is.
-        'User-Agent': 'deep-research-web-ui',
+        'User-Agent': 'deepfolio',
       },
       signal: options.signal,
     })

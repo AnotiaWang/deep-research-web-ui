@@ -4,7 +4,7 @@
     variant="ghost"
     size="xs"
     icon="i-lucide-github"
-    to="https://github.com/AnotiaWang/deep-research-web-ui"
+    to="https://github.com/AnotiaWang/deepfolio"
     target="_blank"
     aria-label="GitHub"
     title="GitHub"

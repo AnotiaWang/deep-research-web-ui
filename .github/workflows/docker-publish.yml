@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/deep-research-web
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/deepfolio
 
 jobs:
   docker:

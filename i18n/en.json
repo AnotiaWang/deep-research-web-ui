@@ -11,7 +11,7 @@
   "invalidStructuredOutput": "The model returned content which is incomplete or invalid and cannot be parsed. Try using a bigger or \"smarter\" model.",
   "truncatedStructuredOutput": "The model hit its output token limit before finishing. Reasoning models count thinking toward this limit; raise or clear \"Max Output Tokens\" in settings, or the provider's limit.",
   "index": {
-    "projectDescription": "Deep Research is an AI research agent: give it a question and it plans web searches, digs deeper across multiple rounds, verifies findings against real source pages, and writes a cited report.\nResponses stream in for realtime feedback, and the research process is visualized as a tree.\nIn Client Mode, all API requests are sent directly from your browser and no data is stored remotely.",
+    "projectDescription": "DeepFolio is an AI research agent: give it a question and it plans web searches, digs deeper across multiple rounds, verifies findings against real source pages, and writes a cited report.\nResponses stream in for realtime feedback, and the research process is visualized as a tree.\nIn Client Mode, all API requests are sent directly from your browser and no data is stored remotely.",
     "missingConfigTitle": "Config not set",
     "missingConfigDescription": "This project requires you to bring your own API keys."
   },
