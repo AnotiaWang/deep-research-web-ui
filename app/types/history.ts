@@ -1,11 +1,7 @@
 import type { SearchAssessment } from '~~/shared/utils/search-assessment'
 import type { SearchPlan, SearchLimitation } from '~~/shared/utils/search-plan'
 import type { SearchFailureReason } from '~~/shared/utils/search-failure'
-import type {
-  ExtractionReasoningPass,
-  ResearchFeedbackResult,
-  ResearchLearning,
-} from '~~/shared/types/research-session'
+import type { ExtractionReasoningPass, ResearchLearning } from '~~/shared/types/research-session'
 
 export type ResearchHistoryNodeStatus =
   | 'generating_query'
@@ -51,7 +47,7 @@ export interface ResearchHistoryItem {
   breadth: number
   depth: number
   numQuestions: number
-  feedback: ResearchFeedbackResult[]
+  feedback: Array<{ assistantQuestion: string; userAnswer: string }>
   learnings: ResearchLearning[]
   report: string
   /** Optional for backward compatibility with older history exports. */
@@ -59,12 +55,6 @@ export interface ResearchHistoryItem {
   createdAt: string
   updatedAt: string
 }
-
-export type NewResearchHistoryItem = Omit<ResearchHistoryItem, 'id' | 'createdAt' | 'updatedAt'>
-
-export type ResearchHistoryItemUpdates = Partial<
-  Omit<ResearchHistoryItem, 'id' | 'createdAt' | 'updatedAt'>
->
 
 export interface ResearchHistory {
   items: ResearchHistoryItem[]

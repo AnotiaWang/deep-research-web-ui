@@ -37,28 +37,29 @@ export function finalizeLearningsFromSearchResults(
 
     const quote =
       typeof learning.quote === 'string' ? learning.quote.trim().replace(/\s+/g, ' ') : undefined
-    // Keep search snippets and page bodies separate, even for the same citation URL.
-    const source = results.find(
-      (result) =>
-        result.url === learning.url &&
-        quote &&
-        result.content?.replace(/\s+/g, ' ').includes(quote),
-    )
-    const content = source?.content?.replace(/\s+/g, ' ')
+    // Prefer the full page only when it independently contains the exact excerpt.
+    const sources =
+      quote && quote.length >= 8 && quote.length <= 1500
+        ? results.filter(
+            (result) =>
+              result.url === learning.url && result.content?.replace(/\s+/g, ' ').includes(quote),
+          )
+        : []
+    const source = sources.find(({ sourceType }) => sourceType === 'page') ?? sources[0]
     // A model-proposed excerpt becomes evidence only after matching retrieved text.
     const evidence =
-      quote && quote.length >= 8 && quote.length <= 1500 && content?.includes(quote)
+      quote && source
         ? {
             excerpt: quote,
             retrievedAt,
-            sourceType: source?.sourceType ?? ('search-result' as const),
+            sourceType: source.sourceType ?? ('search-result' as const),
           }
         : undefined
     return [
       {
         url: learning.url,
         learning: text,
-        title: allowed.get(learning.url),
+        title: source?.title ?? allowed.get(learning.url),
         ...(evidence ? { evidence } : {}),
       },
     ]

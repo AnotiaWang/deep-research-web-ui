@@ -19,29 +19,42 @@ export function computeDynamicReadBudget(maxSearches: number): number {
 export function createSourceReader(
   readSource?: ReadSourceFunction,
   signal?: AbortSignal,
-  options?: { concurrency?: number; maxReads?: number },
+  options?: {
+    concurrency?: number
+    maxReads?: number
+    initialAttemptedUrls?: ReadonlyArray<string>
+    /** When supplied, maxReads is a total cap; otherwise it is this step's remaining cap. */
+    initialUsedReads?: number
+  },
 ) {
   const pages = new Map<string, WebSearchResult>()
   const requests = new Map<string, Promise<WebSearchResult | undefined>>()
+  const priorAttempted = new Set(options?.initialAttemptedUrls?.map(normalizeReadableUrl))
+  const initialUsedReads = Math.max(0, Math.floor(options?.initialUsedReads ?? 0))
   const requestedMaxReads = options?.maxReads ?? sourceReadLimits.perRun
+  const minimumReads =
+    options?.initialAttemptedUrls !== undefined || options?.initialUsedReads !== undefined ? 0 : 1
   const maxReads = Number.isFinite(requestedMaxReads)
-    ? Math.max(1, Math.floor(requestedMaxReads))
+    ? Math.max(minimumReads, Math.floor(requestedMaxReads))
     : sourceReadLimits.perRun
   const concurrency = Math.min(
     sourceReadLimits.concurrency,
     normalizeConcurrencyLimit(options?.concurrency, sourceReadLimits.concurrency),
   )
   const limit = pLimit(concurrency)
+  const usedReads = () => initialUsedReads + requests.size
+  const remainingReads = () => Math.max(0, maxReads - usedReads())
   return {
     available: !!readSource,
     get maxReads() {
       return maxReads
     },
-    usedReads: () => requests.size,
-    remainingReads: () => maxReads - requests.size,
+    usedReads,
+    remainingReads,
+    getAttemptedUrls: () => [...requests.keys()],
     hasReadAttempt(url: string) {
       const id = normalizeReadableUrl(url)
-      return id !== undefined && requests.has(id)
+      return id !== undefined && (priorAttempted.has(id) || requests.has(id))
     },
     remember(results: WebSearchResult[]) {
       for (const source of results) {
@@ -56,9 +69,9 @@ export function createSourceReader(
       if (!id) return undefined
       const cached = pages.get(id)
       if (cached) return { ...cached, url: source.url }
-      if (!readSource) return undefined
+      if (!readSource || priorAttempted.has(id)) return undefined
       if (!requests.has(id)) {
-        if (requests.size >= maxReads) return undefined
+        if (!remainingReads()) return undefined
         // Reserve synchronously, including failures, before any asynchronous work.
         requests.set(
           id,

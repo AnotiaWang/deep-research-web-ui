@@ -43,6 +43,10 @@
       "temperature": "Temperatuur",
       "temperatureHelp": "Laat leeg om de standaardwaarde van de provider te gebruiken. Kies desgewenst een waarde die het model ondersteunt.",
       "providers": {
+        "302-ai": {
+          "title": "302.AI",
+          "description": "Vraag een API-sleutel aan op {0}."
+        },
         "openaiCompatible": {
           "title": "OpenAI-compatible",
           "description": "Elke provider die compatibel is met de OpenAI-API. Let op: Sommige providers hebben hun eigen opties voor betere prestaties."
@@ -355,5 +359,180 @@
     },
     "counts": "Laatste zoekactie: {results} resultaten, {relevant} relevant beoordeeld; {findings} bevindingen, {verified} geverifieerd.",
     "extractionRetried": "Het ophalen van letterlijke citaten is opnieuw geprobeerd."
+  },
+  "workspace": {
+    "genui": {
+      "streamingPlaceholder": "Visueel overzicht opbouwen…",
+      "pros": "Voordelen",
+      "cons": "Nadelen",
+      "sortAscending": "Sorteer oplopend op {column}",
+      "sortDescending": "Sorteer aflopend op {column}",
+      "sortReset": "Standaardvolgorde voor {column} herstellen",
+      "chartUnit": "Eenheid: {unit}",
+      "chartTotal": "Totaal",
+      "chartNoData": "Geen gegevens",
+      "inspectCitation": "Bewijs [{index}] bekijken",
+      "openSourceLink": "Externe link openen"
+    },
+    "topbar": {
+      "toggleSidebar": "Geschiedeniszijbalk wisselen",
+      "newThreadTitle": "Nieuw onderzoek"
+    },
+    "tabs": {
+      "chat": "Gesprek",
+      "report": "Rapport",
+      "graph": "Grafiek",
+      "sources": "Bronnen"
+    },
+    "sidebar": {
+      "newResearch": "Nieuw onderzoek",
+      "searchPlaceholder": "Gesprekken filteren…",
+      "empty": "Nog geen onderzoeksgesprekken",
+      "deleteThread": "‘{title}’ verwijderen",
+      "confirmDelete": "Verwijderen?",
+      "confirmDeleteLabel": "Verwijderen? Bevestig voor ‘{title}’",
+      "confirmDeleteHint": "Activeer opnieuw om te verwijderen. Druk op Esc om te annuleren.",
+      "threadDeleted": "‘{title}’ is verwijderd.",
+      "groups": {
+        "today": "Vandaag",
+        "yesterday": "Gisteren",
+        "last7Days": "Afgelopen 7 dagen",
+        "older": "Eerder"
+      },
+      "clientMode": "Clientmodus",
+      "configRequired": "API-instelling nodig"
+    },
+    "empty": {
+      "heading": "Wat wilt u onderzoeken?",
+      "subtitle": "Zelfstandig zoeken met woordelijke bronverificatie. Stuur tussentijds bij of stel vervolgvragen om het rapport aan te passen.",
+      "configureNow": "Instellen"
+    },
+    "checkpoint": {
+      "banner": "Het vorige onderzoek werd onderbroken. {count} geverifieerde bevindingen zijn bewaard.",
+      "resume": "Hervatten",
+      "dismiss": "Negeren"
+    },
+    "message": {
+      "steeringTag": "Bijsturing",
+      "followupTag": "Vervolgvraag",
+      "clarificationTag": "Verduidelijkt"
+    },
+    "activity": {
+      "planTitle": "Onderzoeksplan",
+      "searching": "Zoeken naar \"{query}\"…",
+      "searched": "Gezocht op \"{query}\"",
+      "readingSources": "{count} bronpagina lezen… | {count} bronpagina's lezen…",
+      "readSources": "{count} bronpagina gelezen | {count} bronpagina's gelezen",
+      "writingReport": "Onderzoeksrapport schrijven…",
+      "wroteReport": "Rapport v{version} gegenereerd",
+      "patchingReport": "Relevante rapportsecties bijwerken…",
+      "patchedReport": "Rapport bijgewerkt naar v{version}",
+      "evidenceCount": "{count} geverifieerd",
+      "locateNode": "Toon in grafiek",
+      "viewReport": "Rapport bekijken",
+      "interrupted": "Aangepast op basis van nieuwe instructie",
+      "read": "Gelezen",
+      "moreSources": "{count} extra bron tonen | {count} extra bronnen tonen",
+      "noDetails": "Geen verdere details",
+      "noEvidence": "Geen geverifieerd bewijs gevonden"
+    },
+    "clarification": {
+      "title": "Onderzoekskader verduidelijken",
+      "customPlaceholder": "Of voeg eigen details toe…",
+      "confirm": "Bevestigen en doorgaan",
+      "skip": "Overslaan en starten",
+      "answered": "Richting bevestigd",
+      "skipped": "Verduidelijking overgeslagen"
+    },
+    "steering": {
+      "queuedCount": "{count} in wachtrij · wordt na deze stap ingevoegd",
+      "interruptNow": "Nu onderbreken en toepassen",
+      "edit": "Bewerken",
+      "remove": "Verwijderen",
+      "save": "Instructie opslaan"
+    },
+    "composer": {
+      "placeholderIdle": "Stel een onderzoeksvraag…",
+      "placeholderRunning": "Stuur bij of voeg eisen toe (komt in wachtrij)…",
+      "placeholderDone": "Stel een vervolgvraag of vraag een revisie…",
+      "send": "Verzenden",
+      "queue": "In wachtrij",
+      "stop": "Stoppen",
+      "budgetLabel": "Onderzoeksdiepte",
+      "presetBudget": "{maxSearches}× zoeken · {maxReads}× lezen",
+      "presetHints": {
+        "auto": "Past diepte aan op complexiteit",
+        "quick": "Snel antwoord voor simpele vragen",
+        "standard": "Gebalanceerd onderzoek uit meerdere bronnen",
+        "deep": "Grondig onderzoek voor complexe thema's"
+      },
+      "maxSearches": "Max. zoekopdrachten",
+      "maxReads": "Max. pagina's lezen",
+      "budgetUsage": "Zoekacties {usedS}/{maxS} · Gelezen {usedR}/{maxR} · Bewijs {evidence}",
+      "scrollToBottom": "Naar beneden",
+      "placeholderClarification": "Beantwoord de vragen over het onderzoekskader…",
+      "custom": "Aangepast"
+    },
+    "report": {
+      "empty": "Het rapport met bronvermeldingen verschijnt hier zodra er geverifieerd bewijs is.",
+      "copy": "Markdown kopiëren",
+      "copied": "Gekopieerd",
+      "evidenceButton": "Bewijs ({count})",
+      "revisedBadge": "v{version} bijgewerkt",
+      "toggleHighlight": "{count} wijziging markeren | {count} wijzigingen markeren",
+      "regeneratePrompt": "Schrijf een nieuwe versie van het rapport op basis van de geverifieerde bevindingen in dit gesprek.",
+      "versionLabel": "Rapportversie"
+    },
+    "evidence": {
+      "previous": "Vorige bronverwijzing",
+      "next": "Volgende bronverwijzing",
+      "verifiedExcerpt": "Letterlijk bronfragment · geverifieerd",
+      "askFollowup": "Doorvragen over dit bewijs",
+      "askPrefill": "Over bronverwijzing [{index}] ({title}):",
+      "viewInSources": "Bekijk in Bronnen"
+    },
+    "graph": {
+      "empty": "Zoek- en leespaden groeien hier realtime uit tot een grafiek.",
+      "askFromNode": "Doorvragen over dit knooppunt",
+      "askPrefill": "Ga dieper in op \"{label}\":",
+      "kinds": {
+        "root": "Onderzoeksstart",
+        "search": "Zoeken",
+        "read": "Lezen",
+        "followup": "Vervolgvraag"
+      },
+      "closeInspector": "Knooppuntdetails sluiten"
+    },
+    "sources": {
+      "empty": "Gevonden en geverifieerde webbronnen verschijnen hier.",
+      "filterAll": "Alle",
+      "filterVerified": "Geverifieerd",
+      "filterFullPage": "Volledige pagina",
+      "filterExcerpt": "Alleen fragment",
+      "statusFullPage": "Volledige pagina",
+      "statusExcerpt": "Alleen fragment",
+      "statusUnread": "Ongelezen",
+      "verifiedCount": "{count} geverifieerde bevindingen",
+      "readFullPage": "Volledige pagina lezen",
+      "readUrlPrompt": "Lees de volledige pagina van deze bron en extraheer geverifieerde bevindingen: {title} ({url})",
+      "searchPlaceholder": "Filter op domein of titel…",
+      "noMatches": "Geen bronnen komen overeen met deze filters.",
+      "ask": "Doorvragen",
+      "askPrefill": "Over de bron \"{title}\" ({url}): "
+    },
+    "error": {
+      "retryStep": "Vorige stap opnieuw proberen"
+    },
+    "status": {
+      "idle": "Inactief",
+      "running": "Bezig",
+      "awaiting_user": "Wacht op bevestiging",
+      "interrupted": "Onderbroken",
+      "completed": "Voltooid",
+      "error": "Mislukt"
+    },
+    "resizer": {
+      "label": "Breedte van gesprek en resultaten aanpassen"
+    }
   }
 }

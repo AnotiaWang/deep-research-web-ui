@@ -57,6 +57,26 @@ describe('finalizeLearningsFromSearchResults', () => {
     assert.equal(findings[1].evidence, undefined)
   })
 
+  it('prefers matching full-page evidence while preserving snippet-only attribution', () => {
+    const url = 'https://example.com/shared'
+    const commonQuote = 'The project started in May.'
+    const snippetQuote = 'Only in the snippet.'
+    const findings = finalizeLearningsFromSearchResults(
+      [
+        { url, learning: 'May start date', quote: commonQuote },
+        { url, learning: 'Snippet-only fact', quote: snippetQuote },
+      ],
+      [
+        { url, content: `${commonQuote} ${snippetQuote}`, sourceType: 'search-result' },
+        { url, content: `The full report confirms: ${commonQuote}`, sourceType: 'page' },
+      ],
+    )
+    assert.deepEqual(
+      findings.map(({ evidence }) => evidence?.sourceType),
+      ['page', 'search-result'],
+    )
+  })
+
   it('deduplicates repeated facts without losing other facts or evidence', () => {
     const evidence = {
       excerpt: 'The current price is 12.',

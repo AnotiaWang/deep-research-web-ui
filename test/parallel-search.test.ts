@@ -10,12 +10,7 @@ import { createParallelWebSearch } from '../server/utils/parallel-search.ts'
 import project from '../public/version.json' with { type: 'json' }
 import { searchWeb } from '../lib/core/web-search.ts'
 
-const globals = globalThis as any
-const previousHandler = globals.defineEventHandler
-globals.defineEventHandler = (handler: unknown) => handler
-const { createServerWebSearch } = await import('../server/api/research.post.ts')
-if (previousHandler === undefined) delete globals.defineEventHandler
-else globals.defineEventHandler = previousHandler
+import { createServerWebSearch } from '../server/utils/server-runtime.ts'
 
 type RpcRequest = { id?: number; method: string; params?: any }
 function fixture(toolResponse: (request: RpcRequest) => unknown) {
@@ -502,60 +497,4 @@ it('closes an operation during initialization without issuing a tool request', a
   await search.close!()
   await pending
   await search.close!()
-})
-
-it('carries the native research planner through keyless search to a final cited learning', async () => {
-  const { MockLanguageModelV1, convertArrayToReadableStream } = await import('ai/test')
-  const { deepResearch } = await import('../lib/core/deep-research.ts')
-  const previousModel = globals.getLanguageModel
-  const previousFetch = globalThis.fetch
-  const goal = 'Find the official project release evidence'
-  const finding = {
-    url: source.url,
-    learning: 'The project released version one.',
-    quote: 'The project released version one.',
-  }
-  const outputs = [
-    { queries: [{ query: 'official project release', researchGoal: goal }] },
-    { learnings: [finding], relevantUrls: [source.url], followUpQuestions: [] },
-  ]
-  const mock = fixture(() => toolResult({ results: [{ ...source, excerpts: [finding.quote] }] }))
-  globalThis.fetch = mock.fetch
-  globals.getLanguageModel = () =>
-    new MockLanguageModelV1({
-      doStream: async () => ({
-        rawCall: { rawPrompt: '', rawSettings: {} },
-        stream: convertArrayToReadableStream([
-          { type: 'text-delta', textDelta: JSON.stringify(outputs.shift()) },
-          { type: 'finish', finishReason: 'stop', usage: { promptTokens: 1, completionTokens: 1 } },
-        ]),
-      }),
-    })
-  const search = createServerWebSearch({
-    public: { webSearchProvider: 'parallel' },
-  } as RuntimeConfig)
-  const steps: any[] = []
-  try {
-    const result = await deepResearch({
-      query: goal,
-      breadth: 1,
-      maxDepth: 1,
-      currentDepth: 1,
-      languageCode: 'en',
-      aiConfig: { provider: 'openai-compatible', model: 'mock' },
-      onProgress: (step) => steps.push(step),
-      webSearchFunction: search,
-    })
-    assert.equal(outputs.length, 0)
-    assert.equal(result.learnings[0]?.learning, finding.learning)
-    assert.equal(result.learnings[0]?.url, source.url)
-    assert.equal(steps.at(-1)?.type, 'complete')
-    const args = mock.requests.find(({ rpc }) => rpc.method === 'tools/call')!.rpc.params.arguments
-    assert.equal(args.objective, goal)
-    assert.deepEqual(args.search_queries, ['official project release'])
-  } finally {
-    await search.close!()
-    globals.getLanguageModel = previousModel
-    globalThis.fetch = previousFetch
-  }
 })

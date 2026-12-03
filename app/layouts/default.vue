@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full min-h-screen bg-white dark:bg-[#111729] dark:text-[#e5e7eb] transition-all">
+  <div class="h-dvh w-full overflow-hidden bg-[var(--ws-canvas)] text-[var(--ws-ink)]">
     <slot />
   </div>
 </template>

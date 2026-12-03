@@ -24,6 +24,8 @@
     "@ai-sdk/ui-utils": "^1.2.11",
     "@dagrejs/dagre": "^1.1.4",
     "@iconify-json/lucide": "^1.2.137",
+    "@json-render/core": "0.23.2",
+    "@json-render/vue": "0.23.2",
     "@mendable/firecrawl-js": "^4.42.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@nuxt/ui": "4.11.2",

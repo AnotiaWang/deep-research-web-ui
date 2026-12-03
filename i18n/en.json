@@ -359,5 +359,180 @@
     },
     "counts": "Latest search: {results} results, {relevant} judged relevant; {findings} findings extracted, {verified} verified.",
     "extractionRetried": "Extraction of verbatim excerpts was retried."
+  },
+  "workspace": {
+    "genui": {
+      "streamingPlaceholder": "Building visual summary…",
+      "pros": "Pros",
+      "cons": "Cons",
+      "sortAscending": "Sort by {column} ascending",
+      "sortDescending": "Sort by {column} descending",
+      "sortReset": "Reset {column} sort order",
+      "chartUnit": "Unit: {unit}",
+      "chartTotal": "Total",
+      "chartNoData": "No data",
+      "inspectCitation": "Inspect evidence [{index}]",
+      "openSourceLink": "Open external link"
+    },
+    "topbar": {
+      "toggleSidebar": "Toggle history sidebar",
+      "newThreadTitle": "New research"
+    },
+    "tabs": {
+      "chat": "Chat",
+      "report": "Report",
+      "graph": "Graph",
+      "sources": "Sources"
+    },
+    "sidebar": {
+      "newResearch": "New research",
+      "searchPlaceholder": "Filter threads…",
+      "empty": "No research threads yet",
+      "deleteThread": "Delete “{title}”",
+      "confirmDelete": "Delete?",
+      "confirmDeleteLabel": "Delete? Confirm deletion of “{title}”",
+      "confirmDeleteHint": "Activate again to delete. Press Esc to cancel.",
+      "threadDeleted": "Deleted “{title}”.",
+      "groups": {
+        "today": "Today",
+        "yesterday": "Yesterday",
+        "last7Days": "Last 7 days",
+        "older": "Older"
+      },
+      "clientMode": "Client Mode",
+      "configRequired": "API setup needed"
+    },
+    "empty": {
+      "heading": "What would you like to research?",
+      "subtitle": "Autonomous search and verbatim source verification. Steer mid-run or ask follow-ups to revise the report.",
+      "configureNow": "Configure"
+    },
+    "checkpoint": {
+      "banner": "Previous run was interrupted. {count} verified findings were preserved.",
+      "resume": "Resume",
+      "dismiss": "Dismiss"
+    },
+    "message": {
+      "steeringTag": "Steering",
+      "followupTag": "Follow-up",
+      "clarificationTag": "Clarified"
+    },
+    "activity": {
+      "planTitle": "Research plan",
+      "searching": "Searching \"{query}\"…",
+      "searched": "Searched \"{query}\"",
+      "readingSources": "Reading {count} source page… | Reading {count} source pages…",
+      "readSources": "Read {count} source page | Read {count} source pages",
+      "writingReport": "Drafting research report…",
+      "wroteReport": "Generated report v{version}",
+      "patchingReport": "Revising relevant report sections…",
+      "patchedReport": "Revised report to v{version}",
+      "evidenceCount": "{count} verified",
+      "locateNode": "Locate in graph",
+      "viewReport": "View report",
+      "interrupted": "Adjusted for new instruction",
+      "read": "Read",
+      "moreSources": "Show {count} more source | Show {count} more sources",
+      "noDetails": "No further details",
+      "noEvidence": "No verified evidence found"
+    },
+    "clarification": {
+      "title": "Clarify research scope",
+      "customPlaceholder": "Or add your own details…",
+      "confirm": "Confirm & continue",
+      "skip": "Skip & start",
+      "answered": "Direction confirmed",
+      "skipped": "Clarification skipped"
+    },
+    "steering": {
+      "queuedCount": "{count} queued · injects after current step",
+      "interruptNow": "Interrupt & apply now",
+      "edit": "Edit",
+      "remove": "Remove",
+      "save": "Save instruction"
+    },
+    "composer": {
+      "placeholderIdle": "Ask a research question…",
+      "placeholderRunning": "Steer or add constraints (queues by default)…",
+      "placeholderDone": "Ask a follow-up or request a report revision…",
+      "send": "Send",
+      "queue": "Queue",
+      "stop": "Stop",
+      "budgetLabel": "Research depth",
+      "presetBudget": "{maxSearches} searches · {maxReads} reads",
+      "presetHints": {
+        "auto": "Adapts depth to query complexity",
+        "quick": "Fast lookup for simple facts",
+        "standard": "Balanced multi-source synthesis",
+        "deep": "Thorough research for complex topics"
+      },
+      "maxSearches": "Max searches",
+      "maxReads": "Max page reads",
+      "budgetUsage": "Searches {usedS}/{maxS} · Reads {usedR}/{maxR} · Evidence {evidence}",
+      "scrollToBottom": "Scroll to bottom",
+      "placeholderClarification": "Reply to clarify the research…",
+      "custom": "Custom"
+    },
+    "report": {
+      "empty": "The cited report will stream here once verified evidence is gathered.",
+      "copy": "Copy Markdown",
+      "copied": "Copied",
+      "evidenceButton": "Evidence ({count})",
+      "revisedBadge": "v{version} revised",
+      "toggleHighlight": "Highlight {count} revision | Highlight {count} revisions",
+      "regeneratePrompt": "Write a new version of the report using the verified findings in this thread.",
+      "versionLabel": "Report version"
+    },
+    "evidence": {
+      "previous": "Previous citation",
+      "next": "Next citation",
+      "verifiedExcerpt": "Verbatim source excerpt · verified",
+      "askFollowup": "Ask about this evidence",
+      "askPrefill": "Regarding citation [{index}] ({title}): ",
+      "viewInSources": "View in Sources"
+    },
+    "graph": {
+      "empty": "Search and reading paths will grow here in real time.",
+      "askFromNode": "Ask about this node",
+      "askPrefill": "Dig deeper into \"{label}\": ",
+      "kinds": {
+        "root": "Research root",
+        "search": "Search",
+        "read": "Reading",
+        "followup": "Follow-up"
+      },
+      "closeInspector": "Close node details"
+    },
+    "sources": {
+      "empty": "Discovered and verified web sources will appear here.",
+      "filterAll": "All",
+      "filterVerified": "Verified",
+      "filterFullPage": "Full page cached",
+      "filterExcerpt": "Excerpt only",
+      "statusFullPage": "Full page cached",
+      "statusExcerpt": "Excerpt only",
+      "statusUnread": "Unread",
+      "verifiedCount": "{count} verified findings",
+      "readFullPage": "Read full page",
+      "readUrlPrompt": "Please read the full page of this source and extract verified findings: {title} ({url})",
+      "searchPlaceholder": "Filter by domain or title…",
+      "noMatches": "No sources match these filters.",
+      "ask": "Ask a follow-up",
+      "askPrefill": "Regarding the source \"{title}\" ({url}): "
+    },
+    "error": {
+      "retryStep": "Retry last step"
+    },
+    "status": {
+      "idle": "Idle",
+      "running": "Running",
+      "awaiting_user": "Awaiting confirmation",
+      "interrupted": "Interrupted",
+      "completed": "Completed",
+      "error": "Failed"
+    },
+    "resizer": {
+      "label": "Resize chat and artifact panes"
+    }
   }
 }

@@ -359,5 +359,180 @@
     },
     "counts": "最近一次搜索：{results} 条结果，{relevant} 条判为相关；提取 {findings} 条结论，{verified} 条通过校验。",
     "extractionRetried": "已尝试重新提取原文摘录。"
+  },
+  "workspace": {
+    "genui": {
+      "streamingPlaceholder": "正在构建结构化视图…",
+      "pros": "优势",
+      "cons": "局限与风险",
+      "sortAscending": "按 {column} 升序排序",
+      "sortDescending": "按 {column} 降序排序",
+      "sortReset": "恢复 {column} 默认顺序",
+      "chartUnit": "单位：{unit}",
+      "chartTotal": "合计",
+      "chartNoData": "暂无数值",
+      "inspectCitation": "查看证据 [{index}]",
+      "openSourceLink": "打开外部链接"
+    },
+    "topbar": {
+      "toggleSidebar": "切换历史侧栏",
+      "newThreadTitle": "新研究"
+    },
+    "tabs": {
+      "chat": "对话",
+      "report": "报告",
+      "graph": "图谱",
+      "sources": "信源"
+    },
+    "sidebar": {
+      "newResearch": "新建研究",
+      "searchPlaceholder": "筛选历史研究…",
+      "empty": "暂无历史研究线程",
+      "deleteThread": "删除「{title}」",
+      "confirmDelete": "确认删除",
+      "confirmDeleteLabel": "确认删除「{title}」",
+      "confirmDeleteHint": "再次激活以删除，按 Esc 取消。",
+      "threadDeleted": "已删除「{title}」。",
+      "groups": {
+        "today": "今天",
+        "yesterday": "昨天",
+        "last7Days": "近 7 天",
+        "older": "更早"
+      },
+      "clientMode": "客户端模式",
+      "configRequired": "未配置 API"
+    },
+    "empty": {
+      "heading": "今天想深入研究什么？",
+      "subtitle": "自主规划检索、对照原文逐字核验结论；研究途中随时纠偏，完成后自由追问与修订报告。",
+      "configureNow": "前往配置"
+    },
+    "checkpoint": {
+      "banner": "上次研究尚未完成，已保留 {count} 条核验证据。",
+      "resume": "从检查点继续",
+      "dismiss": "忽略"
+    },
+    "message": {
+      "steeringTag": "纠偏指令",
+      "followupTag": "追问",
+      "clarificationTag": "已确认细节"
+    },
+    "activity": {
+      "planTitle": "研究计划",
+      "searching": "正在检索「{query}」…",
+      "searched": "检索「{query}」",
+      "readingSources": "正在精读 {count} 个来源页面…",
+      "readSources": "已精读 {count} 个来源页面",
+      "writingReport": "正在撰写研究报告…",
+      "wroteReport": "已生成研究报告 v{version}",
+      "patchingReport": "正在局部修订报告相关段落…",
+      "patchedReport": "已局部修订报告至 v{version}",
+      "evidenceCount": "{count} 条证据",
+      "locateNode": "定位图谱节点",
+      "viewReport": "查看报告",
+      "interrupted": "已按新指令调整",
+      "read": "已读",
+      "moreSources": "展开其余 {count} 个来源",
+      "noDetails": "暂无更多详情",
+      "noEvidence": "未获得核验证据"
+    },
+    "clarification": {
+      "title": "确认研究细节",
+      "customPlaceholder": "或补充你的具体要求…",
+      "confirm": "确认并继续",
+      "skip": "跳过直接研究",
+      "answered": "已确认研究方向",
+      "skipped": "已跳过确认"
+    },
+    "steering": {
+      "queuedCount": "已排队 {count} 条 · 当前步骤完成后注入",
+      "interruptNow": "立即打断并采纳",
+      "edit": "编辑",
+      "remove": "移除",
+      "save": "保存纠偏指令"
+    },
+    "composer": {
+      "placeholderIdle": "输入你想深入研究的问题…",
+      "placeholderRunning": "研究中随时补充或纠偏（默认排队注入）…",
+      "placeholderDone": "继续追问，或要求核查并修订报告…",
+      "send": "发送",
+      "queue": "排队",
+      "stop": "停止",
+      "budgetLabel": "研究深度",
+      "presetBudget": "{maxSearches} 次搜索 · {maxReads} 篇精读",
+      "presetHints": {
+        "auto": "按问题复杂度自动调节深度",
+        "quick": "简单事实速查，快速收口",
+        "standard": "常规多源调研与交叉核验",
+        "deep": "复杂课题深度挖掘与长报告"
+      },
+      "maxSearches": "搜索上限",
+      "maxReads": "精读上限",
+      "budgetUsage": "搜索 {usedS}/{maxS} · 精读 {usedR}/{maxR} · 证据 {evidence}",
+      "scrollToBottom": "回到底部",
+      "placeholderClarification": "回复研究澄清问题…",
+      "custom": "自定义"
+    },
+    "report": {
+      "empty": "研究收集到足够核验证据后，报告将在此实时呈现。",
+      "copy": "复制 Markdown",
+      "copied": "已复制",
+      "evidenceButton": "证据 ({count})",
+      "revisedBadge": "v{version} 修订",
+      "toggleHighlight": "高亮 {count} 处修订",
+      "regeneratePrompt": "请基于当前线程中已核验的发现，重新撰写一版报告。",
+      "versionLabel": "报告版本"
+    },
+    "evidence": {
+      "previous": "上一条引用",
+      "next": "下一条引用",
+      "verifiedExcerpt": "原文逐字摘录 · 已核验匹配",
+      "askFollowup": "针对此证据追问",
+      "askPrefill": "关于报告中的引用 [{index}]（{title}）：",
+      "viewInSources": "在信源库查看"
+    },
+    "graph": {
+      "empty": "检索与精读路径将在此实时生长为探索图谱。",
+      "askFromNode": "基于此节点追问",
+      "askPrefill": "围绕研究节点「{label}」继续深入：",
+      "kinds": {
+        "root": "研究起点",
+        "search": "搜索",
+        "read": "精读",
+        "followup": "追问"
+      },
+      "closeInspector": "关闭节点详情"
+    },
+    "sources": {
+      "empty": "研究过程中发现与核验的网页信源将在此汇总。",
+      "filterAll": "全部",
+      "filterVerified": "已核验",
+      "filterFullPage": "全文已缓存",
+      "filterExcerpt": "仅摘录",
+      "statusFullPage": "全文已缓存",
+      "statusExcerpt": "仅摘录",
+      "statusUnread": "未读候选",
+      "verifiedCount": "{count} 条已核验证据",
+      "readFullPage": "精读全文",
+      "readUrlPrompt": "请精读以下来源的完整正文并补充核验证据：{title}（{url}）",
+      "searchPlaceholder": "按域名或标题筛选…",
+      "noMatches": "没有符合筛选条件的信源。",
+      "ask": "追问",
+      "askPrefill": "关于来源「{title}」（{url}）："
+    },
+    "error": {
+      "retryStep": "重试上一步"
+    },
+    "status": {
+      "idle": "空闲",
+      "running": "研究中",
+      "awaiting_user": "等待确认",
+      "interrupted": "已中断",
+      "completed": "已完成",
+      "error": "研究失败"
+    },
+    "resizer": {
+      "label": "调整对话与产物栏宽度"
+    }
   }
 }

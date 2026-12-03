@@ -16,7 +16,7 @@ import type { WebSearchResult } from '~~/shared/types/types'
  * fetch returns `{ results: [{ url, title, content }] }` with the page as markdown.
  * Ref: https://docs.keenable.ai/api-reference/fetch-post
  */
-const KEENABLE_API_BASE = 'https://api.keenable.ai/v1'
+export const KEENABLE_API_BASE = 'https://api.keenable.ai/v1'
 const KEENABLE_APP_TITLE = 'deep-research-web-ui'
 const MAX_RESULTS = 50
 const READ_TIMEOUT_MS = 15_000

@@ -359,5 +359,180 @@
     },
     "counts": "최근 검색: 결과 {results}개, 관련 결과 {relevant}개; 결론 {findings}개 추출, {verified}개 검증.",
     "extractionRetried": "원문 인용문 추출을 다시 시도했습니다."
+  },
+  "workspace": {
+    "genui": {
+      "streamingPlaceholder": "시각적 요약 구성 중…",
+      "pros": "장점",
+      "cons": "단점",
+      "sortAscending": "{column} 오름차순 정렬",
+      "sortDescending": "{column} 내림차순 정렬",
+      "sortReset": "{column} 정렬 초기화",
+      "chartUnit": "단위: {unit}",
+      "chartTotal": "합계",
+      "chartNoData": "데이터 없음",
+      "inspectCitation": "근거 [{index}] 보기",
+      "openSourceLink": "외부 링크 열기"
+    },
+    "topbar": {
+      "toggleSidebar": "기록 사이드바 전환",
+      "newThreadTitle": "새 연구"
+    },
+    "tabs": {
+      "chat": "대화",
+      "report": "보고서",
+      "graph": "그래프",
+      "sources": "출처"
+    },
+    "sidebar": {
+      "newResearch": "새 연구",
+      "searchPlaceholder": "연구 기록 검색…",
+      "empty": "아직 연구 기록이 없습니다",
+      "deleteThread": "“{title}” 삭제",
+      "confirmDelete": "삭제 확인",
+      "confirmDeleteLabel": "삭제 확인: “{title}”",
+      "confirmDeleteHint": "다시 누르면 삭제됩니다. Esc 키를 누르면 취소됩니다.",
+      "threadDeleted": "“{title}”을(를) 삭제했습니다.",
+      "groups": {
+        "today": "오늘",
+        "yesterday": "어제",
+        "last7Days": "최근 7일",
+        "older": "이전"
+      },
+      "clientMode": "클라이언트 모드",
+      "configRequired": "API 설정 필요"
+    },
+    "empty": {
+      "heading": "무엇을 깊이 연구해 볼까요?",
+      "subtitle": "자율 검색과 원문 대조 검증을 수행합니다. 진행 중 방향을 조정하거나 완료 후 추가 질문으로 보고서를 수정할 수 있습니다.",
+      "configureNow": "설정하기"
+    },
+    "checkpoint": {
+      "banner": "이전 연구가 완료되지 않았습니다. 검증된 근거 {count}건이 보관되어 있습니다.",
+      "resume": "이어서 계속",
+      "dismiss": "닫기"
+    },
+    "message": {
+      "steeringTag": "방향 조정",
+      "followupTag": "후속 질문",
+      "clarificationTag": "세부 사항 확인됨"
+    },
+    "activity": {
+      "planTitle": "연구 계획",
+      "searching": "\"{query}\" 검색 중…",
+      "searched": "\"{query}\" 검색",
+      "readingSources": "출처 페이지 {count}개 읽는 중…",
+      "readSources": "출처 페이지 {count}개 읽음",
+      "writingReport": "연구 보고서 작성 중…",
+      "wroteReport": "연구 보고서 v{version} 생성됨",
+      "patchingReport": "보고서 관련 단락 수정 중…",
+      "patchedReport": "보고서를 v{version}(으)로 수정함",
+      "evidenceCount": "근거 {count}건",
+      "locateNode": "그래프에서 보기",
+      "viewReport": "보고서 보기",
+      "interrupted": "새 지시에 따라 조정됨",
+      "read": "읽음",
+      "moreSources": "출처 {count}개 더 보기",
+      "noDetails": "추가 세부 정보 없음",
+      "noEvidence": "검증된 근거 없음"
+    },
+    "clarification": {
+      "title": "연구 범위 확인",
+      "customPlaceholder": "또는 구체적인 요구 사항을 입력하세요…",
+      "confirm": "확인 후 계속",
+      "skip": "건너뛰고 바로 시작",
+      "answered": "연구 방향 확인됨",
+      "skipped": "세부 사항 확인 건너뜀"
+    },
+    "steering": {
+      "queuedCount": "{count}건 대기 중 · 현재 단계 후 반영",
+      "interruptNow": "지금 중단하고 반영",
+      "edit": "편집",
+      "remove": "제거",
+      "save": "지시 저장"
+    },
+    "composer": {
+      "placeholderIdle": "연구하고 싶은 질문을 입력하세요…",
+      "placeholderRunning": "진행 중 방향 조정 입력(기본 대기열 추가)…",
+      "placeholderDone": "추가 질문하거나 보고서 수정을 요청하세요…",
+      "send": "보내기",
+      "queue": "대기열 추가",
+      "stop": "중지",
+      "budgetLabel": "연구 깊이",
+      "presetBudget": "검색 {maxSearches} · 읽기 {maxReads}",
+      "presetHints": {
+        "auto": "질문 복잡도에 맞춰 깊이 자동 조절",
+        "quick": "간단한 사실 확인에 빠른 답변",
+        "standard": "균형 잡힌 다중 출처 조사",
+        "deep": "복잡한 주제의 심층 조사 및 보고서"
+      },
+      "maxSearches": "최대 검색 수",
+      "maxReads": "최대 본문 읽기",
+      "budgetUsage": "검색 {usedS}/{maxS} · 읽기 {usedR}/{maxR} · 근거 {evidence}",
+      "scrollToBottom": "맨 아래로",
+      "placeholderClarification": "연구 범위 확인 질문에 답하세요…",
+      "custom": "사용자 지정"
+    },
+    "report": {
+      "empty": "검증된 근거가 모이면 보고서가 이곳에 실시간으로 작성됩니다.",
+      "copy": "마크다운 복사",
+      "copied": "복사됨",
+      "evidenceButton": "근거 ({count})",
+      "revisedBadge": "v{version} 수정됨",
+      "toggleHighlight": "수정 {count}건 강조",
+      "regeneratePrompt": "이 대화에서 검증된 결과를 바탕으로 새 보고서를 작성해 주세요.",
+      "versionLabel": "보고서 버전"
+    },
+    "evidence": {
+      "previous": "이전 인용",
+      "next": "다음 인용",
+      "verifiedExcerpt": "원문 발췌 · 검증 일치",
+      "askFollowup": "이 근거에 대해 추가 질문",
+      "askPrefill": "보고서 인용 [{index}] ({title})와 관련하여: ",
+      "viewInSources": "출처 목록에서 보기"
+    },
+    "graph": {
+      "empty": "검색 및 읽기 경로가 이곳에 실시간 그래프로 표시됩니다.",
+      "askFromNode": "이 노드로 추가 질문",
+      "askPrefill": "연구 노드 \"{label}\"에 대해 더 자세히: ",
+      "kinds": {
+        "root": "연구 시작점",
+        "search": "검색",
+        "read": "본문 읽기",
+        "followup": "추가 질문"
+      },
+      "closeInspector": "노드 상세 정보 닫기"
+    },
+    "sources": {
+      "empty": "연구 중 발견하고 검증한 웹 출처가 이곳에 정리됩니다.",
+      "filterAll": "전체",
+      "filterVerified": "검증됨",
+      "filterFullPage": "전문 캐시됨",
+      "filterExcerpt": "발췌문만",
+      "statusFullPage": "전문 캐시됨",
+      "statusExcerpt": "발췌문만",
+      "statusUnread": "미열람",
+      "verifiedCount": "검증된 근거 {count}건",
+      "readFullPage": "전문 읽기",
+      "readUrlPrompt": "다음 출처의 전문을 읽고 검증된 근거를 추출해 주세요: {title} ({url})",
+      "searchPlaceholder": "도메인 또는 제목으로 필터링…",
+      "noMatches": "필터에 일치하는 출처가 없습니다.",
+      "ask": "추가 질문",
+      "askPrefill": "출처 \"{title}\" ({url})에 관하여: "
+    },
+    "error": {
+      "retryStep": "이전 단계 재시도"
+    },
+    "status": {
+      "idle": "대기",
+      "running": "연구 중",
+      "awaiting_user": "확인 대기 중",
+      "interrupted": "중단됨",
+      "completed": "완료됨",
+      "error": "실패"
+    },
+    "resizer": {
+      "label": "대화 및 결과 창 너비 조정"
+    }
   }
 }

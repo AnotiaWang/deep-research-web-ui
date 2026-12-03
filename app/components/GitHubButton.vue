@@ -1,7 +1,8 @@
 <template>
   <UButton
-    color="primary"
-    variant="subtle"
+    color="neutral"
+    variant="ghost"
+    size="xs"
     icon="i-lucide-github"
     to="https://github.com/AnotiaWang/deep-research-web-ui"
     target="_blank"

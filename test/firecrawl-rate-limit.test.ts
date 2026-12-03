@@ -12,13 +12,7 @@ import {
 import { createSourceReader } from '../lib/core/read-source.ts'
 import { createWebSearch } from '../lib/core/web-search.ts'
 
-// Nitro supplies this global when loading the route in production.
-const globals = globalThis as any
-const previousHandler = globals.defineEventHandler
-globals.defineEventHandler = (handler: unknown) => handler
-const { createServerWebSearch } = await import('../server/api/research.post.ts')
-if (previousHandler === undefined) delete globals.defineEventHandler
-else globals.defineEventHandler = previousHandler
+import { createServerWebSearch } from '../server/utils/server-runtime.ts'
 
 async function withServer(
   handler: Parameters<typeof createServer>[0],
@@ -458,7 +452,7 @@ describe('self-hosted Firecrawl concurrency and rate-limit enforcement', () => {
           webSearchApiBase: apiBase,
         } as unknown as RuntimeConfig
 
-        // Two separate server handlers simulating concurrent /api/research requests.
+        // Two separate server operations simulating concurrent tool requests.
         const first = createServerWebSearch(runtimeConfig)
         const second = createServerWebSearch(runtimeConfig)
 

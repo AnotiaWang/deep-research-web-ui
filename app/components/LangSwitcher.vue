@@ -6,6 +6,8 @@
     value?: Locale
     /** If true, it will not change global locales */
     private?: boolean
+    compact?: boolean
+    disabled?: boolean
   }>()
 
   const emit = defineEmits<{
@@ -29,6 +31,9 @@
     icon="i-lucide-languages"
     :model-value="value ?? globalLocale"
     :items="localeOptions"
+    :variant="compact ? 'ghost' : undefined"
+    :size="compact ? 'xs' : undefined"
+    :disabled="disabled"
     :aria-label="t('common.language')"
     :title="t('common.language')"
     @update:model-value="changeLocale($event)"

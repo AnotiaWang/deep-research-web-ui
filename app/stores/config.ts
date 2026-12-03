@@ -119,6 +119,7 @@ export const useConfigStore = defineStore('config', () => {
 
   return {
     config: isServerMode.value ? config : skipHydrate(localConfig),
+    isServerMode,
     isConfigValid,
     aiApiBase,
     webSearchApiBase,

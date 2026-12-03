@@ -1,14 +1,15 @@
 import { streamText } from 'ai'
 import { z } from 'zod'
 import { buildSourcePrompt } from '~~/lib/core/source-context'
-import type { ConfigWebSearchProvider } from '~~/shared/types/config'
+import type { ConfigAi, ConfigWebSearchProvider } from '~~/shared/types/config'
+import type { WebSearchResult } from '~~/shared/types/types'
 import type { DeepPartial } from '~~/shared/utils/json'
 import { languagePrompt, learningExtractorSystemPrompt } from '~~/lib/prompt'
 import { throwAiError } from '~~/shared/utils/errors'
 import { searchQueryGuidance, type SearchPlan } from '~~/shared/utils/search-plan'
 import { escapePromptAttribute } from '~~/shared/utils/search-learning'
 import { throwIfAborted } from '~~/shared/utils/abort'
-import { getMaxOutputTokens } from '~~/shared/utils/ai-model'
+import { getLanguageModel, getMaxOutputTokens } from '~~/shared/utils/ai-model'
 
 export type ProcessedSearchResult = z.infer<typeof searchResultTypeSchema>
 export type PartialProcessedSearchResult = DeepPartial<ProcessedSearchResult>
@@ -149,6 +150,10 @@ export function processSearchResult({
       .join('\n\n')
 
   const maxTokens = getMaxOutputTokens(aiConfig)
+  // Preserve the existing Node test model override.
+  const modelFactory =
+    (globalThis as { getLanguageModel?: typeof getLanguageModel }).getLanguageModel ??
+    getLanguageModel
   const prompt = buildSourcePrompt({
     contents: results.map((item) => item.content),
     query: `${query} ${researchGoal ?? ''}`,
@@ -159,7 +164,7 @@ export function processSearchResult({
     render,
   })
   return streamText({
-    model: getLanguageModel(aiConfig),
+    model: modelFactory(aiConfig),
     system: learningExtractorSystemPrompt(),
     prompt,
     maxTokens,

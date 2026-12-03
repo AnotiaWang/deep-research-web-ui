@@ -5,8 +5,10 @@ import { throwAiError } from '~~/shared/utils/errors'
 import type { ReportRevision } from '~~/shared/utils/report-revision'
 import { escapePromptAttribute } from '~~/shared/utils/search-learning'
 import type { ProcessedSearchResult } from '~~/lib/core/extract-learnings'
+import { buildGenUIPrompt, extractAllCitedIndices } from '~~/shared/genui/index'
 import { throwIfAborted } from '~~/shared/utils/abort'
-import { getMaxOutputTokens } from '~~/shared/utils/ai-model'
+import { getLanguageModel, getMaxOutputTokens } from '~~/shared/utils/ai-model'
+import type { ConfigAi } from '~~/shared/types/config'
 
 export interface WriteFinalReportParams {
   prompt: string
@@ -15,6 +17,9 @@ export interface WriteFinalReportParams {
   aiConfig: ConfigAi
   signal?: AbortSignal
   revision?: ReportRevision
+  title?: string
+  focusInstruction?: string
+  sections?: string[]
 }
 
 /** Keep new and block-cited evidence, then fill the remaining budget in citation order. */
@@ -25,12 +30,7 @@ function selectRevisionEvidence(
 ) {
   const items = learnings.map((learning, index) => ({ citation: index + 1, ...learning }))
   const cited = new Set(
-    [
-      ...revision.blocks
-        .map((block) => block.markdown)
-        .join('\n')
-        .matchAll(/\[(\d+)\](?!\()/g),
-    ].map((match) => Number(match[1])),
+    revision.blocks.flatMap(({ markdown }) => extractAllCitedIndices(markdown, learnings.length)),
   )
   const required = items.filter(
     (item) => item.citation >= revision.firstNewCitation || cited.has(item.citation),
@@ -55,8 +55,15 @@ export function writeFinalReport({
   aiConfig,
   signal,
   revision,
+  title,
+  focusInstruction,
+  sections,
 }: WriteFinalReportParams) {
   throwIfAborted(signal)
+  // Keep the existing V1 test model override; production always has the explicit import.
+  const modelFactory =
+    (globalThis as { getLanguageModel?: typeof getLanguageModel }).getLanguageModel ??
+    getLanguageModel
   const maxTokens = getMaxOutputTokens(aiConfig)
   const budget = (system: string) =>
     promptTokenBudget({ contextSize: aiConfig.contextSize, maxOutputTokens: maxTokens, system })
@@ -65,12 +72,13 @@ export function writeFinalReport({
     const render = (evidence: string) =>
       [
         `Research goal: ${prompt}`,
-        `Check this finding: ${revision.targetLearning}`,
+        ...(revision.targetLearning ? [`Check this finding: ${revision.targetLearning}`] : []),
         `User's follow-up request: ${revision.instruction}`,
         `Evidence, with stable citation numbers (new findings start at ${revision.firstNewCitation}):`,
         evidence,
         `Blocks to revise: ${JSON.stringify(revision.blocks)}`,
         `Return ONLY JSON: {"patches":[{"id":0,"markdown":"revised block"}]}. Include every supplied block ID exactly once. Modify only claims affected by the follow-up. Preserve other facts, formatting, and valid citations. Cite the new evidence when it supports the revision. If evidence conflicts or is insufficient, state that uncertainty instead of inventing a correction. Do not add a sources section, raw URLs, or facts absent from the evidence. Use numbered citations [n] within the supplied range.`,
+        'If a selected block is a ```spec block, keep valid RFC 6902 JSONL inside ```spec and preserve valid citations:[n].',
         languagePrompt(language),
       ].join('\n\n')
     const evidence = selectRevisionEvidence(
@@ -79,7 +87,7 @@ export function writeFinalReport({
       budget(system) - countTokens(render('')),
     )
     return streamText({
-      model: getLanguageModel(aiConfig),
+      model: modelFactory(aiConfig),
       system,
       prompt: render(evidence),
       maxTokens,
@@ -96,11 +104,17 @@ export function writeFinalReport({
       `<prompt>${prompt}</prompt>`,
       `Learnings (citation index = the learning's index attribute):`,
       `<learnings>\n${learningsString}\n</learnings>`,
+      ...(title ? [`Requested title: ${title}`] : []),
+      ...(focusInstruction ? [`Writing focus: ${focusInstruction}`] : []),
+      ...(sections?.length ? [`Requested sections: ${JSON.stringify(sections)}`] : []),
       `Requirements:
 - Markdown only. Target roughly 1,500–3,000 words unless the learnings cannot support that depth.
+- Start with a single H1. Use the requested title when supplied, translating it if needed. Write the title, all headings (including requested sections), and the report body in the response language.
 - Be factual; never invent claims, numbers, or sources beyond the learnings. If the learnings block looks truncated, prioritize the densest remaining insights and note coverage limits.
 - Use numbered citations like [1] that match learning index values. Do not put raw URLs in the report body.
+- Do not add a Sources or References section; citations are resolved separately.
 - Prefer evidence over authority claims; call out conflicts and uncertainty explicitly.`,
+      buildGenUIPrompt('report'),
       languagePrompt(language),
     ].join('\n\n')
   // Learnings get whatever the instructions, prompt and output reserve leave over.
@@ -119,7 +133,7 @@ ${learning.learning}
   )
 
   return streamText({
-    model: getLanguageModel(aiConfig),
+    model: modelFactory(aiConfig),
     system,
     prompt: render(learningsString),
     maxTokens,

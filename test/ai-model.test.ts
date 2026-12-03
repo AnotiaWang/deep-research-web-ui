@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { describe, it } from 'node:test'
 import { streamText } from 'ai'
-import { generateFeedback } from '../lib/core/feedback.ts'
+import { buildAgentBlackboardContext } from '../lib/agent/prompts.ts'
+import { runAgentTurnLocal } from '../lib/agent/transport.ts'
+import { createResearchBlackboard } from '../lib/core/research-blackboard.ts'
 import type { ConfigAi } from '../shared/types/config.ts'
 import {
   getAiProviderError,
@@ -97,10 +99,10 @@ describe('getAiProviderError', () => {
   })
 })
 
-describe('feedback streaming through AI SDK providers', () => {
+describe('agent turn streaming through AI SDK providers', () => {
   const reasoning = 'Check the research scope.'
-  const questions = ['Which year should the research cover?']
-  const completion = JSON.stringify({ questions })
+  const reply = 'The research should focus on the past five years.'
+  const completion = JSON.stringify({ reply })
   const providers = [
     {
       provider: 'openai-compatible',
@@ -123,10 +125,10 @@ describe('feedback streaming through AI SDK providers', () => {
   ] as const
 
   for (const { provider, model, url, deltas } of providers) {
-    it(`validates and streams reasoning and feedback through ${provider}`, async () => {
+    it(`validates and streams reasoning and an agent reply through ${provider}`, async () => {
       const chunk = (delta: object, finishReason: 'stop' | null = null) =>
         `data: ${JSON.stringify({
-          id: 'feedback',
+          id: 'turn',
           created: 0,
           object: 'chat.completion.chunk',
           model,
@@ -135,10 +137,23 @@ describe('feedback streaming through AI SDK providers', () => {
 
       let requests = 0
       const events = []
-      for await (const event of generateFeedback({
-        query: 'Compare renewable energy adoption',
-        language: 'en',
-        aiConfig: {
+      const rootQuery = 'Compare renewable energy adoption'
+      for await (const event of runAgentTurnLocal(
+        {
+          messages: [{ id: '1', role: 'user', content: rootQuery, kind: 'initial', createdAt: '2026-12-03' }],
+          blackboard: buildAgentBlackboardContext(createResearchBlackboard({ rootQuery }).serialize()),
+          availability: {
+            canSearch: false,
+            canRead: false,
+            canWriteReport: false,
+            canPatchReport: false,
+            canAskUser: false,
+            canUpdatePlan: false,
+          },
+          mode: 'json',
+          language: 'en',
+        },
+        {
           provider,
           model,
           apiKey: 'test-key',
@@ -161,23 +176,24 @@ describe('feedback streaming through AI SDK providers', () => {
             )
           },
         },
-      })) {
+      )) {
         events.push(event)
       }
 
       assert.equal(requests, 1)
       assert.deepEqual(
-        events.filter((event) => event.type === 'error' || event.type === 'bad-end'),
+        events.filter((event) => event.type === 'error'),
         [],
       )
       assert.equal(
         events
-          .flatMap((event) => (event.type === 'reasoning' ? [event.delta] : []))
+          .flatMap((event) => (event.type === 'reasoning-delta' ? [event.delta] : []))
           .join('')
           .trim(),
         reasoning,
       )
-      assert.deepEqual(events.at(-1), { type: 'object', value: { questions } })
+      const completed = events.find((event) => event.type === 'turn-complete')
+      assert.equal(completed?.result.text, reply)
     })
   }
 })

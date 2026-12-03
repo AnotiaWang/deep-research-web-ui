@@ -20,7 +20,7 @@ describe('targeted report revisions', () => {
 
   it('preserves all unrelated text and citation numbering', () => {
     const blocks = findCitedReportBlocks(report, 1)
-    const updated = applyReportRevision(
+    const { markdown: updated } = applyReportRevision(
       report,
       blocks,
       {
@@ -37,7 +37,7 @@ describe('targeted report revisions', () => {
   it('preserves Windows line endings in imported reports', () => {
     const imported = report.replaceAll('\n', '\r\n')
     const blocks = findCitedReportBlocks(imported, 1)
-    const revised = applyReportRevision(
+    const { markdown: revised } = applyReportRevision(
       imported,
       blocks,
       {

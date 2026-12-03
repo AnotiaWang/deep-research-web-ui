@@ -9,3 +9,485 @@
 
 /* Then import "@nuxt/ui": */
 @import '@nuxt/ui';
+
+/* ==========================================================================
+   Editorial Minimalism Design Tokens (Unlayered -> overrides @layer theme)
+   ========================================================================== */
+:root,
+.light {
+  color-scheme: light;
+  /* Workspace Surfaces */
+  --ws-canvas: #faf9f6;
+  --ws-surface: #ffffff;
+  --ws-surface-subtle: #f3f2ee;
+  --ws-surface-hover: #eae8e1;
+
+  /* Hairline Borders */
+  --ws-border: rgba(24, 24, 27, 0.08);
+  --ws-border-strong: rgba(24, 24, 27, 0.14);
+
+  /* Ink & Text Hierarchy */
+  --ws-ink: #18181b;
+  --ws-ink-secondary: #52525b;
+  --ws-ink-muted: #8a8a93;
+  --ws-ink-inverted: #ffffff;
+
+  /* Restrained Semantic Accents */
+  --ws-accent-run: #2563eb;
+  --ws-accent-run-soft: rgba(37, 99, 235, 0.1);
+  --ws-accent-verified: #0d9488;
+  --ws-accent-verified-soft: rgba(13, 148, 136, 0.09);
+  --ws-accent-pending: #b45309;
+  --ws-accent-pending-soft: rgba(180, 83, 9, 0.1);
+  --ws-accent-error: #dc2626;
+  --ws-accent-error-soft: rgba(220, 38, 38, 0.09);
+
+  /* Editorial chart palette */
+  --ws-chart-1: #18181b;
+  --ws-chart-2: #0d9488;
+  --ws-chart-3: #2563eb;
+  --ws-chart-4: #b45309;
+  --ws-chart-5: #7c3aed;
+  --ws-chart-6: #64748b;
+  --ws-chart-grid: rgba(24, 24, 27, 0.08);
+  --ws-chart-axis: rgba(24, 24, 27, 0.2);
+
+  /* Scrollbars */
+  --ws-scrollbar-size: 10px;
+  --ws-scrollbar-track: transparent;
+  --ws-scrollbar-thumb: rgba(24, 24, 27, 0.14);
+  --ws-scrollbar-thumb-hover: rgba(24, 24, 27, 0.28);
+  --ws-scrollbar-thumb-active: rgba(24, 24, 27, 0.42);
+
+  /* Graph Dot Matrix */
+  --ws-graph-dot: rgba(24, 24, 27, 0.14);
+  --ws-graph-edge: rgba(24, 24, 27, 0.2);
+
+  /* Typography & Layout */
+  --ws-font-sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
+  --ws-font-serif: 'Newsreader', 'Source Serif 4', 'Noto Serif SC', Georgia, 'Songti SC', serif;
+  --ws-font-mono:
+    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ws-topbar-h: 44px;
+  --ws-sidebar-w: 256px;
+
+  /* Bridge to @nuxt/ui v4 CSS Variables */
+  --ui-primary: #18181b;
+  --ui-text-inverted: #ffffff;
+  --ui-bg: #faf9f6;
+  --ui-bg-muted: #f3f2ee;
+  --ui-bg-elevated: #ffffff;
+  --ui-bg-accented: #eae8e1;
+  --ui-bg-inverted: #18181b;
+  --ui-border: rgba(24, 24, 27, 0.08);
+  --ui-border-muted: rgba(24, 24, 27, 0.06);
+  --ui-border-accented: rgba(24, 24, 27, 0.14);
+  --ui-border-inverted: #18181b;
+  --ui-text: #18181b;
+  --ui-text-highlighted: #18181b;
+  --ui-text-toned: #52525b;
+  --ui-text-muted: #52525b;
+  --ui-text-dimmed: #8a8a93;
+  --ui-info: #2563eb;
+  --ui-success: #0d9488;
+  --ui-warning: #b45309;
+  --ui-error: #dc2626;
+  --ui-radius: 0.375rem;
+}
+
+.dark {
+  color-scheme: dark;
+  /* Workspace Surfaces */
+  --ws-canvas: #111113;
+  --ws-surface: #161618;
+  --ws-surface-subtle: #1e1e21;
+  --ws-surface-hover: #27272a;
+
+  /* Hairline Borders */
+  --ws-border: rgba(244, 244, 245, 0.08);
+  --ws-border-strong: rgba(244, 244, 245, 0.14);
+
+  /* Ink & Text Hierarchy */
+  --ws-ink: #f4f4f5;
+  --ws-ink-secondary: #a1a1aa;
+  --ws-ink-muted: #71717a;
+  --ws-ink-inverted: #111113;
+
+  /* Restrained Semantic Accents */
+  --ws-accent-run: #60a5fa;
+  --ws-accent-run-soft: rgba(96, 165, 250, 0.14);
+  --ws-accent-verified: #2dd4bf;
+  --ws-accent-verified-soft: rgba(45, 212, 191, 0.12);
+  --ws-accent-pending: #f59e0b;
+  --ws-accent-pending-soft: rgba(245, 158, 11, 0.14);
+  --ws-accent-error: #f87171;
+  --ws-accent-error-soft: rgba(248, 113, 113, 0.14);
+
+  /* Editorial chart palette */
+  --ws-chart-1: #e4e4e7;
+  --ws-chart-2: #2dd4bf;
+  --ws-chart-3: #60a5fa;
+  --ws-chart-4: #f59e0b;
+  --ws-chart-5: #a78bfa;
+  --ws-chart-6: #94a3b8;
+  --ws-chart-grid: rgba(244, 244, 245, 0.08);
+  --ws-chart-axis: rgba(244, 244, 245, 0.22);
+
+  /* Scrollbars */
+  --ws-scrollbar-size: 10px;
+  --ws-scrollbar-track: transparent;
+  --ws-scrollbar-thumb: rgba(244, 244, 245, 0.14);
+  --ws-scrollbar-thumb-hover: rgba(244, 244, 245, 0.28);
+  --ws-scrollbar-thumb-active: rgba(244, 244, 245, 0.42);
+
+  /* Graph Dot Matrix */
+  --ws-graph-dot: rgba(244, 244, 245, 0.11);
+  --ws-graph-edge: rgba(244, 244, 245, 0.22);
+
+  /* Bridge to @nuxt/ui v4 CSS Variables */
+  --ui-primary: #f4f4f5;
+  --ui-text-inverted: #111113;
+  --ui-bg: #111113;
+  --ui-bg-muted: #1e1e21;
+  --ui-bg-elevated: #161618;
+  --ui-bg-accented: #27272a;
+  --ui-bg-inverted: #f4f4f5;
+  --ui-border: rgba(244, 244, 245, 0.08);
+  --ui-border-muted: rgba(244, 244, 245, 0.06);
+  --ui-border-accented: rgba(244, 244, 245, 0.14);
+  --ui-border-inverted: #f4f4f5;
+  --ui-text: #f4f4f5;
+  --ui-text-highlighted: #f4f4f5;
+  --ui-text-toned: #a1a1aa;
+  --ui-text-muted: #a1a1aa;
+  --ui-text-dimmed: #71717a;
+  --ui-info: #60a5fa;
+  --ui-success: #2dd4bf;
+  --ui-warning: #f59e0b;
+  --ui-error: #f87171;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--ws-font-sans);
+    background-color: var(--ws-canvas);
+    color: var(--ws-ink);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::-webkit-scrollbar {
+    width: var(--ws-scrollbar-size);
+    height: var(--ws-scrollbar-size);
+  }
+
+  ::-webkit-scrollbar-track {
+    background-color: var(--ws-scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    min-width: 28px;
+    min-height: 28px;
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-color: var(--ws-scrollbar-thumb);
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--ws-scrollbar-thumb-hover);
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--ws-scrollbar-thumb-active);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--ws-scrollbar-thumb) var(--ws-scrollbar-track);
+    }
+  }
+}
+
+@layer utilities {
+  .ws-scroll-stable {
+    scrollbar-gutter: stable;
+  }
+}
+
+/* Editorial Report Typography */
+.ws-font-serif,
+.ws-prose-report h1,
+.ws-prose-report h2 {
+  font-family: var(--ws-font-serif);
+}
+
+.ws-prose-report {
+  font-size: 0.9375rem; /* 15px */
+  line-height: 1.75;
+  color: var(--ws-ink);
+}
+.ws-prose-report h1 {
+  font-size: 1.75rem; /* 28px */
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--ws-ink);
+  margin-top: 0;
+  margin-bottom: 1rem;
+}
+.ws-prose-report h2 {
+  font-size: 1.25rem; /* 20px */
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  font-weight: 600;
+  color: var(--ws-ink);
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.375rem;
+  border-bottom: 1px solid var(--ws-border);
+}
+.ws-prose-report h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ws-ink);
+  margin-top: 1.5rem;
+  margin-bottom: 0.5rem;
+}
+.ws-prose-report p,
+.ws-prose-report li {
+  color: var(--ws-ink);
+}
+.ws-prose-report blockquote {
+  border-left: 2px solid var(--ws-border-strong);
+  color: var(--ws-ink-secondary);
+  font-style: normal;
+  padding-left: 1rem;
+}
+.ws-prose-report table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+.ws-prose-report th,
+.ws-prose-report td {
+  border-bottom: 1px solid var(--ws-border);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.ws-prose-report th {
+  color: var(--ws-ink-secondary);
+  font-weight: 500;
+}
+
+/* Restrained Inline Citation Superscript [1] */
+.ws-prose-report .citation-ref,
+.ws-prose-chat .citation-ref {
+  display: inline-block;
+  vertical-align: super;
+  font-family: var(--ws-font-mono);
+  font-size: 0.6875rem; /* 11px */
+  line-height: 1;
+  font-weight: 500;
+  margin-inline-start: 0.0625rem;
+}
+.ws-prose-report .citation-ref a,
+.ws-prose-chat .citation-ref a {
+  display: inline-block;
+  padding: 0.125rem;
+  border-radius: 0.25rem;
+  background-color: var(--ws-surface-subtle);
+  color: var(--ws-ink-secondary);
+  text-decoration: none;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.ws-prose-report .citation-ref a:hover,
+.ws-prose-chat .citation-ref a:hover {
+  background-color: var(--ws-surface-hover);
+  color: var(--ws-ink);
+}
+
+/* Report Incremental Revision Highlight (v2+) */
+.ws-report-block--revised {
+  border-left: 2px solid var(--ws-accent-verified);
+  padding-left: 0.875rem;
+  margin-left: -0.9375rem;
+  background-color: var(--ws-accent-verified-soft);
+  border-radius: 0 0.375rem 0.375rem 0;
+}
+
+/* VueFlow Editorial Controls Override */
+.ws-flow .vue-flow__controls {
+  box-shadow: none;
+  border: 1px solid var(--ws-border-strong);
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background: var(--ws-surface);
+}
+.ws-flow .vue-flow__controls-button {
+  background: var(--ws-surface);
+  color: var(--ws-ink-secondary);
+  border-bottom: 1px solid var(--ws-border);
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+}
+.ws-flow .vue-flow__controls-button:hover {
+  background: var(--ws-surface-subtle);
+  color: var(--ws-ink);
+}
+.ws-flow .vue-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+/* Subtle Running Pulse Animation (respects reduced motion) */
+@keyframes ws-pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+.ws-dot-pulse {
+  animation: ws-pulse-dot 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-dot-pulse {
+    animation: none;
+  }
+}
+
+/* GenUI cards sit one surface level away from their surroundings. */
+.ws-genui[data-genui-surface='chat'] {
+  --ws-genui-card: var(--ws-surface);
+}
+.ws-genui[data-genui-surface='report'] {
+  --ws-genui-card: var(--ws-canvas);
+}
+.ws-genui {
+  font-family: var(--ws-font-sans);
+}
+
+/* The custom report styles are unlayered and do not honor Tailwind's not-prose. */
+.ws-prose-report .ws-genui :is(h3, p, li, table, th, td) {
+  all: revert-layer;
+}
+@layer components {
+  .ws-genui-title {
+    color: var(--ws-ink);
+    font-family: var(--ws-font-serif);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+  }
+  .ws-genui-chart {
+    @apply min-w-0 rounded-xl border border-[var(--ws-border)] bg-[var(--ws-genui-card)] p-4;
+  }
+  .ws-genui-chart > figcaption {
+    @apply flex items-start justify-between gap-2;
+  }
+  .ws-genui-chart > figcaption > div {
+    @apply min-w-0 wrap-anywhere;
+  }
+  .ws-genui-chart > figcaption p {
+    @apply mt-0.5 text-xs text-[var(--ws-ink-secondary)];
+  }
+  .ws-genui-chart > figcaption > span {
+    @apply max-w-[40%] text-[11px] wrap-anywhere text-[var(--ws-ink-muted)];
+  }
+  .ws-genui-chart-legend {
+    @apply mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-[var(--ws-ink-secondary)];
+  }
+  .ws-genui-chart-legend > li {
+    @apply inline-flex min-w-0 flex-wrap items-center gap-1;
+  }
+  .ws-genui-chart-legend button {
+    @apply inline-flex min-w-0 items-center gap-1.5 text-left hover:text-[var(--ws-ink)] focus-visible:underline focus-visible:outline-none;
+  }
+  .ws-genui-chart-swatch {
+    @apply inline-block size-2 shrink-0 rounded-xs;
+  }
+  .ws-genui-chart-axis-x {
+    @apply fill-[var(--ws-ink-secondary)] text-[11px];
+  }
+  .ws-genui-chart-axis-y {
+    @apply fill-[var(--ws-ink-muted)] text-[11px];
+  }
+  .ws-genui-chart :is(.ws-genui-chart-axis-y, figcaption > span, .ws-genui-chart-value) {
+    font-family: var(--ws-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .ws-genui-chart-tooltip {
+    @apply pointer-events-none absolute z-10 overflow-hidden rounded-lg border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] px-3 py-2 text-xs wrap-anywhere shadow-sm;
+    max-width: min(20rem, calc(100% - 16px));
+  }
+  .ws-genui-chart-tooltip > div:first-child {
+    @apply mb-1 font-semibold;
+  }
+  .ws-genui-chart-tooltip > div:not(:first-child) {
+    @apply flex items-baseline justify-between gap-2;
+  }
+  .ws-genui-chart-tooltip span {
+    @apply min-w-0;
+  }
+  .ws-genui-chart-tooltip .ws-genui-chart-value {
+    @apply text-right;
+  }
+  .ws-genui-chart-total {
+    @apply mt-1 border-t border-[var(--ws-border)] pt-1 font-semibold;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes ws-genui-enter {
+    from {
+      opacity: 0.65;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  .ws-genui[data-genui-streaming],
+  .ws-genui[data-genui-streaming] .ws-genui-flow > * {
+    animation: ws-genui-enter 150ms ease-out;
+  }
+}
+
+@media print {
+  [data-genui-surface] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    print-color-adjust: exact;
+  }
+  [data-genui-surface] .overflow-x-auto {
+    overflow: visible !important;
+  }
+  [data-genui-surface] .ws-genui-table :is(th, td) {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-genui-surface] :is([role='status'], .ws-genui-chart-tooltip),
+  [data-genui-surface][role='status'] {
+    display: none;
+  }
+}

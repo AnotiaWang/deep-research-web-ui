@@ -55,7 +55,7 @@ export type WebSearchConfig = {
 
 const FIRECRAWL_DEFAULT_API_BASE = 'https://api.firecrawl.dev'
 const CRW_DEFAULT_API_BASE = 'https://fastcrw.com/api'
-const TAVILY_API_BASE = 'https://api.tavily.com'
+export const TAVILY_API_BASE = 'https://api.tavily.com'
 const YOUCOM_KEYLESS_SEARCH_URL = 'https://api.you.com/v1/agents/search'
 const YOUCOM_KEYED_SEARCH_URL = 'https://ydc-index.io/v1/search'
 const SERPLY_SEARCH_URL = 'https://api.serply.io/v1/search'

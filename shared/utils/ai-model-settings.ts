@@ -69,6 +69,24 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
   const gatewayTools = openAiTools || /^(claude|gemini)-/.test(gatewayModel)
   const deepSeekModel = model.replace(/^(?:pro\/)?deepseek-ai\//, '')
   const deepSeekTools = /^deepseek-(v4(?:\.\d+)?(?:-|$)|flash(?:-|$))/.test(deepSeekModel)
+  // Compatible endpoints can expose namespaced models regardless of the upstream family.
+  const compatibleModel = model
+    .split('/')
+    .at(-1)!
+    .replace(/[@:].*$/, '')
+  const incompatibleModel =
+    /^(?:o1-(?:mini|preview)|gpt-3\.5-turbo-(?:0301|instruct)|gpt-4-0314)(?:-|$)/.test(
+      compatibleModel,
+    ) ||
+    /(?:^|-)(?:base|embedding|embed|reranker|rerank|search|realtime|tts|transcribe|distill)(?:-|$)/.test(
+      compatibleModel,
+    )
+  const compatibleTools =
+    !/(?:^|\/)ollama\//.test(model) &&
+    !incompatibleModel &&
+    /^(?:claude-(?:3|haiku|sonnet|opus)|gemini-(?:1\.5|2|3)|deepseek-(?:chat|reasoner|v[234]|r1|flash)|qwen[\d.]*|gpt-(?:3\.5-turbo|4o?|5|6)|o[134])(?:[.-]|$)/.test(
+      compatibleModel,
+    )
 
   switch (config.provider) {
     case 'deepseek':
@@ -104,7 +122,7 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
       return {
         efforts: openAiEfforts ?? gatewayEfforts,
         useCompletionTokenLimit: usesGpt6,
-        supportsNativeTools: config.provider === 'litellm' ? gatewayTools : openAiTools,
+        supportsNativeTools: config.provider === 'litellm' ? gatewayTools : compatibleTools,
       }
     default:
       return { efforts: [], supportsNativeTools: false }

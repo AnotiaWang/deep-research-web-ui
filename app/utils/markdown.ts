@@ -1,5 +1,9 @@
 import DOMPurify from 'dompurify'
-import { marked } from 'marked'
+import type { Token } from 'marked'
+import type { ResearchLearning } from '~~/shared/types/research-session'
+import { markdownParser } from '~~/shared/utils/markdown-blocks'
+
+export { splitMarkdownBlocks } from '~~/shared/utils/markdown-blocks'
 
 const allowedTags = [
   'a',
@@ -42,7 +46,7 @@ export function toSafeHttpUrl(value: string) {
   }
 }
 
-function escapeHtmlAttribute(value: string) {
+export function escapeHtml(value: string) {
   return value.replace(
     /[&<>"']/g,
     (character) =>
@@ -60,18 +64,83 @@ export function createCitationHtml(label: string, url: string, title: string) {
   const safeUrl = toSafeHttpUrl(url)
   if (!safeUrl) return label
 
-  return `<sup class="citation-ref"><a href="${escapeHtmlAttribute(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtmlAttribute(title)}">${escapeHtmlAttribute(label)}</a></sup>`
+  return `<sup class="citation-ref"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(label)}</a></sup>`
 }
 
-export function renderSafeMarkdown(markdown: string) {
+export function appendReportSources(
+  markdown: string,
+  sources: ReadonlyArray<{ url: string; title?: string; citationNumber?: number }>,
+  heading = 'Sources',
+) {
+  if (!sources.length) return markdown
+
+  const lastSection = markdownParser
+    .lexer(markdown)
+    .findLast((token) => token.type === 'heading' && token.depth <= 2)
+  if (
+    lastSection?.type === 'heading' &&
+    lastSection.text.trim().toLowerCase() === heading.trim().toLowerCase()
+  ) {
+    return markdown
+  }
+
+  const lines = sources.map(({ url, title, citationNumber }, index) => {
+    const safeUrl = toSafeHttpUrl(url)
+    const label = (title || url).replace(/[\r\n]+/g, ' ').replace(/[\\`*_[\]<>~&]/g, '\\$&')
+    // Explicit citation labels keep sparse numbers when rendered as Markdown.
+    const ref = `\\[${citationNumber ?? index + 1}\\] ${label}`
+    return safeUrl ? `- [${ref}](<${safeUrl.replace(/>/g, '%3E')}>)` : `- ${ref}`
+  })
+  return `${markdown.trimEnd()}\n\n## ${heading}\n\n${lines.join('\n')}`
+}
+
+export function getCitationIndex(event: MouseEvent, learnings: ReadonlyArray<ResearchLearning>) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  const anchor = event.target instanceof Element && event.target.closest('.citation-ref a')
+  if (!anchor) return
+
+  const index = Number(anchor.textContent?.match(/^\[(\d+)\]$/)?.[1])
+  if (!Number.isSafeInteger(index) || index < 1 || !learnings[index - 1]) return
+
+  event.preventDefault()
+  return index
+}
+
+export function renderSafeMarkdown(
+  markdown: string | Token[],
+  learnings: ReadonlyArray<ResearchLearning> = [],
+) {
   if (!import.meta.client) return ''
 
-  const rendered = marked(markdown, {
-    silent: true,
-    gfm: true,
-    breaks: true,
-    async: false,
-  })
+  const renderer = new markdownParser.Renderer()
+  if (learnings.length) {
+    const renderText = renderer.text
+    const renderLink = renderer.link
+    let insideLink = false
+    renderer.link = function (token) {
+      insideLink = true
+      try {
+        return renderLink.call(this, token)
+      } finally {
+        insideLink = false
+      }
+    }
+    renderer.text = function (token) {
+      const html = renderText.call(this, token)
+      if (insideLink || token.type !== 'text' || token.tokens || token.escaped) return html
+      return html.replace(/\[(\d+)\]/g, (label, number) => {
+        const learning = learnings[Number(number) - 1]
+        return learning
+          ? createCitationHtml(label, learning.url, learning.title || learning.url)
+          : label
+      })
+    }
+  }
+  const options = { ...markdownParser.defaults, renderer, silent: true, async: false as const }
+  const rendered =
+    typeof markdown === 'string'
+      ? markdownParser.parse(markdown, options)
+      : markdownParser.parser(markdown, options)
   const sanitized = DOMPurify.sanitize(rendered, {
     ALLOWED_TAGS: allowedTags,
     ALLOWED_ATTR: allowedAttributes,

@@ -22,7 +22,7 @@ async function loadH3(): Promise<H3> {
 }
 
 const PASSWORD = 's3cret'
-const GUARDED_ROUTES = ['feedback', 'research', 'report'] as const
+const GUARDED_ROUTES = ['agent/turn', 'agent/tool'] as const
 
 /** Wires up the Nuxt auto-imports that the real server modules expect. */
 function installServerGlobals(
@@ -80,6 +80,10 @@ async function startHarness(h3: H3, middleware: any, basePath = '/'): Promise<Ha
     mount('/api/access'),
     h3.defineEventHandler(() => JSON.stringify({ required: true })),
   )
+  router.get(
+    mount('/api/_nuxt_icon/lucide.json'),
+    h3.defineEventHandler(() => ({ prefix: 'lucide' })),
+  )
   app.use(router)
 
   const server = http.createServer(h3.toNodeListener(app))
@@ -108,7 +112,7 @@ describe('access password', () => {
 
 /**
  * Regression for an encoded-path bypass: the middleware used to compare the *raw* URL pathname
- * against `/api/`, so `/%61pi/research` slipped past the check while Nitro routed the decoded path
+ * against `/api/`, so a percent-encoded API path slipped past the check while Nitro routed it
  * to the real handler. These cases drive the real middleware through h3's request pipeline so both
  * path interpretations are exercised together.
  */
@@ -142,11 +146,10 @@ describe('access middleware and encoded paths', () => {
 
   it('rejects percent-encoded API paths that decode to a real route', async () => {
     const encoded = [
-      '/%61pi/feedback', // encoded "a"
-      '/ap%69/feedback', // encoded "i"
-      '/%61pi/research',
-      '/%61pi/report',
-      '/%61pi/feedback/', // trailing slash still routes
+      '/%61pi/agent/turn', // encoded "a"
+      '/ap%69/agent/turn', // encoded "i"
+      '/%61pi/agent/tool',
+      '/%61pi/agent/turn/', // trailing slash still routes
     ]
     for (const path of encoded) {
       const response = await post(path)
@@ -157,6 +160,20 @@ describe('access middleware and encoded paths', () => {
   it('keeps the status probe reachable so visitors can be prompted', async () => {
     assert.equal((await fetch(`${harness.baseUrl}/api/access`)).status, 200)
     assert.equal((await fetch(`${harness.baseUrl}/%61pi/access`)).status, 200)
+  })
+
+  it('serves the Nuxt icon set in Client Mode while still guarding agent routes', async () => {
+    installServerGlobals(h3, { serverMode: false })
+    try {
+      const icons = await fetch(`${harness.baseUrl}/api/_nuxt_icon/lucide.json`)
+      assert.equal(icons.status, 200)
+      assert.deepEqual(await icons.json(), { prefix: 'lucide' })
+      for (const name of apiPaths)
+        assert.equal((await post(`/api/${name}`, { 'x-access-password': PASSWORD })).status, 401)
+      assert.equal((await fetch(`${harness.baseUrl}/api/_nuxt_icon-extra/lucide.json`)).status, 401)
+    } finally {
+      installServerGlobals(h3)
+    }
   })
 
   it('lets verified callers through to the handler', async () => {
@@ -202,7 +219,7 @@ describe('access middleware under a sub-path deployment', () => {
   })
 
   it('still rejects percent-encoded sub-path requests', async () => {
-    for (const path of ['/app/%61pi/feedback', '/app/ap%69/research', '/app/%61pi/report']) {
+    for (const path of ['/app/%61pi/agent/turn', '/app/ap%69/agent/tool']) {
       assert.equal((await probe(path)).status, 401, path)
     }
   })
@@ -212,11 +229,11 @@ describe('access middleware under a sub-path deployment', () => {
   })
 
   it('admits verified callers under the sub-path', async () => {
-    const response = await probe('/app/api/feedback', {
+    const response = await probe('/app/api/agent/tool', {
       'x-access-password': encodeURIComponent(PASSWORD),
     })
     assert.equal(response.status, 200)
-    assert.deepEqual(harness.reached, ['/api/feedback'])
+    assert.deepEqual(harness.reached, ['/api/agent/tool'])
   })
 })
 
@@ -270,11 +287,11 @@ describe('per-handler access assertion', () => {
   })
 
   it('admits callers that carry the password', async () => {
-    const response = await post('/api/research', {
+    const response = await post('/api/agent/turn', {
       'x-access-password': encodeURIComponent(PASSWORD),
     })
     assert.equal(response.status, 200)
-    assert.deepEqual(harness.reached, ['/api/research'])
+    assert.deepEqual(harness.reached, ['/api/agent/turn'])
   })
 
   it('stays open when no password is configured', async () => {
@@ -283,7 +300,7 @@ describe('per-handler access assertion', () => {
       public: { serverMode: true },
     })) as any
     try {
-      assert.equal((await post('/api/report')).status, 200)
+      assert.equal((await post('/api/agent/tool')).status, 200)
     } finally {
       installServerGlobals(h3)
     }
@@ -307,7 +324,7 @@ describe('per-handler access assertion', () => {
 
   it('rejects cross-site callers that carry a valid password', async () => {
     harness.reached.length = 0
-    const response = await post('/api/research', {
+    const response = await post('/api/agent/turn', {
       'x-access-password': encodeURIComponent(PASSWORD),
       origin: 'https://evil.example',
     })
@@ -318,7 +335,7 @@ describe('per-handler access assertion', () => {
   it('accepts the same password from a same-origin caller', async () => {
     const sameOrigin = new URL(harness.baseUrl).origin
     for (const headers of [{ origin: sameOrigin }, {}, { 'sec-fetch-site': 'same-origin' }]) {
-      const response = await post('/api/research', {
+      const response = await post('/api/agent/turn', {
         'x-access-password': encodeURIComponent(PASSWORD),
         ...headers,
       })
@@ -328,7 +345,7 @@ describe('per-handler access assertion', () => {
 
   it('accepts a public Origin forwarded through a rewriting reverse proxy', async () => {
     // The proxy rewrites `Host` to the internal address; the browser still reports the public one.
-    const response = await post('/api/research', {
+    const response = await post('/api/agent/turn', {
       'x-access-password': encodeURIComponent(PASSWORD),
       origin: 'https://research.example.com',
       'x-forwarded-host': 'research.example.com',
@@ -337,7 +354,7 @@ describe('per-handler access assertion', () => {
   })
 
   it('rejects a browser request that declares itself cross-site', async () => {
-    const response = await post('/api/research', {
+    const response = await post('/api/agent/turn', {
       'x-access-password': encodeURIComponent(PASSWORD),
       'sec-fetch-site': 'cross-site',
     })
@@ -351,7 +368,7 @@ describe('per-handler access assertion', () => {
     for (const name of GUARDED_ROUTES) {
       const source = readFileSync(`${process.cwd()}/server/api/${name}.post.ts`, 'utf8')
       const assertAt = source.indexOf('assertAccessAuthorized(event)')
-      const configAt = source.indexOf('useRuntimeConfig()')
+      const configAt = source.indexOf('useRuntimeConfig(')
       assert.ok(assertAt > -1, `server/api/${name}.post.ts must assert access itself`)
       assert.ok(
         configAt === -1 || assertAt < configAt,

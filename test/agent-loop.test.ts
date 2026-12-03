@@ -1,0 +1,928 @@
+import assert from 'node:assert/strict'
+import { it } from 'node:test'
+import { createAgentLoop, type AgentLoopOptions } from '~~/lib/agent/loop'
+import {
+  buildCoreMessagesFromThread,
+  type AgentToolRequest,
+  type AgentTransport,
+  type AgentTurnRequest,
+} from '~~/lib/agent/transport'
+import { createResearchBlackboard } from '~~/lib/core/research-blackboard'
+import type {
+  AgentToolCall,
+  AgentToolProgressEvent,
+  AgentTurnEvent,
+  PlanStep,
+  ResearchThread,
+} from '~~/shared/types/agent-thread'
+
+const url = 'https://example.com/evidence'
+const createdAt = '2026-01-01T00:00:00Z'
+const firstLearning = { url, learning: 'First verified finding' }
+const planSteps: PlanStep[] = [
+  { id: 'checked', title: 'Review existing evidence', status: 'completed' },
+  { id: 'verify', title: 'Verify findings', status: 'in_progress', note: 'Check primary sources' },
+  { id: 'summarize', title: 'Summarize findings', status: 'pending' },
+  { id: 'compare', title: 'Compare conflicting evidence', status: 'skipped' },
+]
+
+function makeThread(maxSearches = 2, maxReads = 2): ResearchThread {
+  const blackboard = createResearchBlackboard({
+    rootQuery: 'Find the evidence',
+    maxSearches,
+    maxReads,
+  })
+  return {
+    id: 'thread',
+    schemaVersion: 2,
+    title: 'Find the evidence',
+    createdAt,
+    updatedAt: createdAt,
+    status: 'idle',
+    settings: { preset: 'custom', maxSearches, maxReads },
+    messages: [],
+    steeringQueue: [],
+    reports: [],
+    blackboard: blackboard.serialize(),
+    graph: {
+      nodes: [
+        {
+          id: '0',
+          kind: 'root',
+          label: 'Find the evidence',
+          status: 'completed',
+          learningIndices: [],
+          verifiedCount: 0,
+          createdAt,
+          updatedAt: createdAt,
+        },
+      ],
+      edges: [],
+    },
+  }
+}
+
+const call = (
+  callId: string,
+  toolName: AgentToolCall['toolName'],
+  args: Record<string, unknown>,
+): AgentToolCall => ({ callId, toolName, args })
+const search = (callId: string, ...queries: string[]) =>
+  call(callId, 'research_search', {
+    tasks: queries.map((query) => ({ query, researchGoal: `Verify ${query}` })),
+  })
+const complete = (
+  toolCalls: AgentToolCall[],
+  text = '',
+  resolvedMode: 'tools' | 'json' = 'tools',
+): AgentTurnEvent => ({
+  type: 'turn-complete',
+  result: {
+    finishReason: toolCalls.length ? 'tool-calls' : 'stop',
+    text,
+    reasoning: '',
+    toolCalls,
+    resolvedMode,
+  },
+})
+
+function workerOutcome(
+  req: Extract<AgentToolRequest, { toolName: 'research_search' | 'read_sources' }>,
+): AgentToolProgressEvent {
+  const input = req.input
+  const query = 'plan' in input ? input.plan.query : input.researchGoal
+  return {
+    type: 'worker_complete',
+    nodeId: input.nodeId,
+    outcome: {
+      nodeId: input.nodeId,
+      parentNodeId: input.parentNodeId,
+      action: 'plan' in input ? 'search' : 'read',
+      status: 'verified',
+      query,
+      researchGoal: query,
+      attemptedSearches: 'plan' in input ? [input.plan] : [],
+      discoveredSources: [{ url, sourceType: 'urls' in input ? 'page' : 'search-result' }],
+      learnings: [{ ...firstLearning, learning: query }],
+      followUpQuestions: [],
+      limitations: [],
+      readUrlsAttempted: 'urls' in input ? input.urls : [],
+      extractedSourceHashes: {},
+    },
+  }
+}
+
+function setup(
+  initial: ResearchThread,
+  turns: (AgentTurnEvent[] | ((req: AgentTurnRequest) => AsyncGenerator<AgentTurnEvent>))[],
+  runTool: AgentTransport['runTool'] = async function* () {
+    assert.fail('Unexpected tool')
+  },
+  maxTurnsPerRun?: number,
+  onCheckpoint?: (snapshot: ResearchThread) => void,
+  options: Partial<AgentLoopOptions> = {},
+) {
+  const requests: AgentTurnRequest[] = []
+  const checkpoints: ResearchThread[] = []
+  const transport: AgentTransport = {
+    async *runTurn(req) {
+      requests.push(req)
+      const events = turns.shift()
+      assert.ok(events, 'Unexpected lead turn')
+      if (typeof events === 'function') yield* events(req)
+      else yield* events
+    },
+    runTool,
+  }
+  const controller = createAgentLoop(
+    initial,
+    transport,
+    {
+      fallbackLocale: 'en',
+      canReadSources: true,
+      maxTurnsPerRun,
+      ...options,
+    },
+    {
+      onStateChange() {},
+      onCheckpoint(snapshot) {
+        checkpoints.push(snapshot)
+        onCheckpoint?.(snapshot)
+      },
+    },
+  )
+  return { controller, requests, checkpoints }
+}
+
+function getPlanParts(thread: ResearchThread) {
+  return thread.messages.flatMap((message) =>
+    message.role === 'assistant' ? message.parts.filter((part) => part.type === 'plan') : [],
+  )
+}
+
+it('finalizes all open steps on natural completion and synchronizes only the latest plan part', async () => {
+  const initial = makeThread()
+  initial.messages.push({
+    id: 'historical-plan',
+    role: 'assistant',
+    createdAt,
+    parts: [{ type: 'plan', steps: planSteps, scopeVersion: 1 }],
+  })
+  const { controller, checkpoints } = setup(initial, [
+    [
+      complete([
+        call('plan-a', 'update_plan', { goal: 'First plan', steps: planSteps }),
+        call('plan-b', 'update_plan', { goal: 'Latest plan', steps: planSteps }),
+      ]),
+    ],
+    [complete([], 'Research complete.')],
+  ])
+  await controller.sendMessage('Start')
+
+  const done = controller.getThread()
+  assert.equal(done.status, 'completed')
+  const expected: PlanStep[] = [
+    planSteps[0]!,
+    { ...planSteps[1]!, status: 'completed' },
+    { ...planSteps[2]!, status: 'completed' },
+    planSteps[3]!,
+  ]
+  assert.deepEqual(done.currentPlan?.steps, expected)
+  const parts = getPlanParts(done)
+  assert.deepEqual(
+    parts.map(({ steps }) => steps),
+    [planSteps, planSteps, expected],
+  )
+  assert.equal(parts.at(-1)?.goal, 'Latest plan')
+  assert.equal(done.currentPlan?.goal, 'Latest plan')
+  assert.match(done.currentPlan?.updatedAt ?? '', /^\d{4}-\d{2}-\d{2}T/)
+  assert.deepEqual(checkpoints.at(-1), done)
+})
+
+it('ends a text reply with only successful terminal plan updates in the same turn', async () => {
+  const steps = [planSteps[0]!, planSteps[3]!]
+  const { controller, requests, checkpoints } = setup(makeThread(), [
+    [complete([call('plan', 'update_plan', { steps })], 'Research complete.')],
+  ])
+  await controller.sendMessage('Start')
+
+  assert.equal(requests.length, 1)
+  const done = controller.getThread()
+  assert.equal(done.status, 'completed')
+  assert.deepEqual(done.currentPlan?.steps, steps)
+  assert.deepEqual(getPlanParts(done).at(-1)?.steps, steps)
+  assert.deepEqual(checkpoints.at(-1), done)
+})
+
+it('continues after an open plan, a reply without text, or an invalid plan update', async () => {
+  for (const [steps, reply] of [
+    [planSteps, 'Work is in progress.'],
+    [[planSteps[0]!], ' \n '],
+    [[{ ...planSteps[0]!, status: 'invalid' }], 'Check the plan.'],
+  ] as const) {
+    const initial = makeThread()
+    initial.currentPlan = { steps: [planSteps[0]!], updatedAt: createdAt }
+    const { controller, requests } = setup(initial, [
+      [complete([call('plan', 'update_plan', { steps })], reply)],
+      [complete([], 'Complete.')],
+    ])
+    await controller.sendMessage('Start')
+    assert.equal(requests.length, 2)
+    assert.equal(controller.getThread().status, 'completed')
+  }
+})
+
+it('keeps the current plan and its last snapshot unchanged on a lead error', async () => {
+  const plan = call('plan', 'update_plan', { steps: planSteps })
+  const { controller, checkpoints } = setup(makeThread(), [
+    [complete([plan])],
+    [{ type: 'error', code: 'unknown', message: 'Lead failed', retryable: false }],
+  ])
+  await controller.sendMessage('Start')
+
+  const failed = controller.getThread()
+  assert.equal(failed.status, 'error')
+  assert.deepEqual(failed.currentPlan?.steps, planSteps)
+  assert.deepEqual(getPlanParts(failed).at(-1)?.steps, planSteps)
+  const beforeError = checkpoints.find(
+    ({ status, currentPlan }) => status === 'running' && currentPlan,
+  )
+  assert.deepEqual(failed.currentPlan, beforeError?.currentPlan)
+})
+
+it('keeps open plan steps when stopped even when an existing report leaves the thread completed', async () => {
+  const initial = makeThread()
+  initial.reports.push({
+    id: 'report',
+    version: 1,
+    title: 'Existing report',
+    markdown: '# Existing report',
+    headings: ['Existing report'],
+    citationCount: 0,
+    citedIndices: [],
+    createdAt,
+  })
+  initial.activeReportId = 'report'
+  const { promise: waiting, resolve: announceWaiting } = Promise.withResolvers<void>()
+  const { controller } = setup(initial, [
+    [complete([call('plan', 'update_plan', { steps: planSteps })])],
+    async function* ({ signal }) {
+      await new Promise<void>((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+        announceWaiting()
+      })
+    },
+  ])
+  const run = controller.sendMessage('Start')
+  await waiting
+  const beforeStop = controller.getThread()
+  controller.stop()
+  await run
+
+  const stopped = controller.getThread()
+  assert.equal(stopped.status, 'completed')
+  assert.deepEqual(stopped.currentPlan?.steps, planSteps)
+  assert.deepEqual(stopped.currentPlan, beforeStop.currentPlan)
+  assert.deepEqual(getPlanParts(stopped), getPlanParts(beforeStop))
+})
+
+it('executes plan changes before concurrent searches, commits in model order, and writes after direct reads', async () => {
+  const plan = call('plan', 'update_plan', {
+    steps: [{ id: 'a', title: 'Verify', status: 'in_progress' }],
+    scopeUpdate: { excludeDomains: ['excluded.com'] },
+  })
+  const read = call('read', 'read_sources', { urls: [url], researchGoal: 'Read details' })
+  const write = call('write', 'write_report', { title: 'Results' })
+  const finished: string[] = []
+  const { promise: secondDone, resolve: finishSecond } = Promise.withResolvers<void>()
+  const { controller, requests, checkpoints } = setup(
+    makeThread(),
+    [
+      [complete([search('search', 'first', 'second'), plan], 'Starting the research.')],
+      [complete([read, write])],
+      [complete([], 'The report is ready.')],
+    ],
+    async function* (req) {
+      if (req.toolName === 'write_report') {
+        assert.equal(req.input.title, 'Results')
+        assert.deepEqual(
+          req.input.learnings.map(({ learning }) => learning),
+          ['first', 'second', 'Read details'],
+        )
+        yield {
+          type: 'report_complete',
+          outcome: {
+            kind: 'write_report',
+            title: 'Results',
+            markdown: '# Results\n\n[1] [2] [3]',
+            headings: ['Results'],
+            citationCount: 3,
+            citedIndices: [1, 2, 3],
+          },
+        }
+        return
+      }
+      if (req.toolName === 'research_search') {
+        assert.deepEqual(req.input.scopeConstraints.excludeDomains, ['excluded.com'])
+        if (req.input.plan.query === 'first') await secondDone
+        finished.push(req.input.plan.query)
+        if (req.input.plan.query === 'second') finishSecond()
+      }
+      assert.ok(req.toolName === 'research_search' || req.toolName === 'read_sources')
+      yield workerOutcome(req)
+    },
+  )
+  await controller.sendMessage('Start')
+  const thread = controller.getThread()
+  assert.equal(thread.status, 'completed')
+  assert.deepEqual(finished, ['second', 'first'])
+  assert.equal(requests[1]?.availability.canSearch, false)
+  assert.equal(requests[1]?.availability.canRead, true)
+  assert.deepEqual(
+    thread.graph.nodes.slice(1).map(({ learningIndices }) => learningIndices),
+    [[1], [2], [3]],
+  )
+  assert.equal(thread.graph.nodes.at(-1)?.parentId, thread.graph.nodes[1]?.id)
+  assert.deepEqual(thread.blackboard.budget, {
+    maxSearches: 2,
+    usedSearches: 2,
+    maxReads: 2,
+    usedReads: 1,
+  })
+  assert.equal(thread.reports[0]?.version, 1)
+  assert.equal(thread.activeReportId, thread.reports[0]?.id)
+  const reportCall = requests[2]?.messages
+    .flatMap((message) => (message.role === 'assistant' ? message.parts : []))
+    .find((part) => part.type === 'tool_call' && part.toolName === 'write_report')
+  assert.ok(reportCall?.type === 'tool_call')
+  assert.match(
+    String(reportCall.outputSummary?.toolResultPayload.message),
+    /finalizes the plan automatically; no update_plan call is needed/,
+  )
+  const firstEvidence = checkpoints.find(({ blackboard }) => blackboard.learnings.length)
+  assert.deepEqual(
+    firstEvidence?.graph.nodes.slice(1).map(({ learningIndices }) => learningIndices),
+    [[1], [2]],
+  )
+})
+
+it('reserves direct reads and splits the remaining auto-read budget across concurrent search nodes', async () => {
+  const autoUrl = 'https://example.com/shared'
+  const initial = makeThread(4, 3)
+  initial.blackboard.discoveredSources.push({ url, sourceNodeId: '0', read: false })
+  const allocations: Array<[string, number]> = []
+  const { controller, requests } = setup(
+    initial,
+    [
+      [
+        complete([
+          search('search', 'first', 'second', 'third'),
+          call('read', 'read_sources', { urls: [url], researchGoal: 'Read the source' }),
+        ]),
+      ],
+      [complete([search('final-search', 'fourth')])],
+      [complete([], 'Done.')],
+    ],
+    async function* (req) {
+      assert.ok(req.toolName === 'research_search' || req.toolName === 'read_sources')
+      const event = workerOutcome(req)
+      if (req.toolName === 'research_search') {
+        allocations.push([req.input.plan.query, req.input.remainingReads])
+        assert.ok(req.input.attemptedReadUrls.includes(url))
+        assert.ok(event.type === 'worker_complete')
+        if (req.input.remainingReads) event.outcome.readUrlsAttempted = [autoUrl]
+      }
+      yield event
+    },
+  )
+  await controller.sendMessage('Start')
+
+  assert.deepEqual(allocations, [
+    ['first', 1],
+    ['second', 1],
+    ['third', 0],
+    ['fourth', 0],
+  ])
+  assert.equal(requests[1]?.blackboard.budget.usedReads, 3)
+  const done = controller.getThread()
+  assert.equal(done.status, 'completed')
+  assert.equal(done.blackboard.budget.usedReads, 3)
+  assert.deepEqual(new Set(done.blackboard.attemptedReadUrls), new Set([url, autoUrl]))
+})
+
+it('does not reallocate a dispatched read quota when the worker disconnects before its outcome', async () => {
+  const quotas: number[] = []
+  const { controller } = setup(
+    makeThread(2, 1),
+    [
+      [complete([search('first', 'first')])],
+      [complete([search('second', 'second')])],
+      [complete([], 'Done.')],
+    ],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      quotas.push(req.input.remainingReads)
+      if (req.input.plan.query === 'first') throw new Error('Disconnected')
+      yield workerOutcome(req)
+    },
+  )
+  await controller.sendMessage('Start')
+  assert.deepEqual(quotas, [1, 0])
+  assert.equal(controller.getThread().blackboard.budget.usedReads, 1)
+  assert.equal(controller.getThread().status, 'completed')
+})
+
+it('caps each streamed reasoning pass before checkpointing and preserves subsequent passes', async () => {
+  const { controller, checkpoints } = setup(
+    makeThread(),
+    [[complete([search('search', 'first')])], [complete([], 'Done.')]],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      for (const [passId, passKind, delta] of [
+        ['1', 'initial', 'a'.repeat(7_995)],
+        ['1', 'initial', 'b'.repeat(100_000)],
+        ['1', 'initial', 'This delta must be ignored for storage.'],
+        ['2', 'after_read', 'Separate short pass.'],
+      ] as const) {
+        yield { type: 'extracting_reasoning', nodeId: req.input.nodeId, passId, passKind, delta }
+      }
+      yield workerOutcome(req)
+    },
+  )
+  await controller.sendMessage('Start')
+
+  assert.equal(controller.getThread().status, 'completed')
+  const passes = checkpoints.at(-1)?.graph.nodes[1]?.reasoningPasses
+  assert.equal(passes?.[0]?.content.length, 8_000)
+  assert.match(passes![0]!.content, /^a+\n\[Truncated\]$/)
+  assert.equal(passes?.[1]?.content, 'Separate short pass.')
+})
+
+it('commits all evidence siblings before awaiting the first evidence checkpoint', async () => {
+  let failCheckpoint = true
+  const { controller } = setup(
+    makeThread(3),
+    [
+      [complete([search('batch', 'first', 'second')])],
+      [complete([search('retry', 'third')])],
+      [complete([], 'Done')],
+    ],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      yield workerOutcome(req)
+    },
+    undefined,
+    (snapshot) => {
+      if (snapshot.blackboard.learnings.length && failCheckpoint) {
+        failCheckpoint = false
+        throw new Error('Unable to save evidence checkpoint')
+      }
+    },
+  )
+  await controller.sendMessage('Start')
+  const failed = controller.getThread()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.blackboard.budget.usedSearches, 2)
+  assert.deepEqual(
+    failed.blackboard.learnings.map(({ learning }) => learning),
+    ['first', 'second'],
+  )
+  await controller.resumeFromCheckpoint()
+  assert.equal(controller.getThread().blackboard.budget.usedSearches, 3)
+  assert.deepEqual(
+    controller.getThread().blackboard.learnings.map(({ learning }) => learning),
+    ['first', 'second', 'third'],
+  )
+})
+
+it('releases all uncommitted graph reservations when an evidence outcome throws during commit', async () => {
+  const { controller } = setup(
+    makeThread(),
+    [
+      [complete([search('batch', 'invalid', 'uncommitted')])],
+      [complete([search('retry', 'retry one', 'retry two')])],
+      [complete([], 'Done')],
+    ],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      const event = workerOutcome(req)
+      assert.equal(event.type, 'worker_complete')
+      if (req.input.plan.query === 'invalid') {
+        Object.defineProperty(event.outcome, 'readUrlsAttempted', {
+          get() {
+            throw new Error('Invalid worker outcome')
+          },
+        })
+      }
+      yield event
+    },
+  )
+  await controller.sendMessage('Start')
+  assert.equal(controller.getThread().status, 'error')
+  assert.equal(controller.getThread().blackboard.budget.usedSearches, 0)
+  await controller.resumeFromCheckpoint()
+  const completed = controller.getThread()
+  assert.equal(completed.status, 'completed')
+  assert.equal(completed.blackboard.budget.usedSearches, 2)
+  assert.deepEqual(
+    completed.blackboard.learnings.map(({ learning }) => learning),
+    ['retry one', 'retry two'],
+  )
+})
+
+it('pauses for clarification, resumes on answer, and supersedes queued clarification on steering', async () => {
+  const ask = call('ask', 'ask_user', { questions: [{ id: 'q', question: 'What timeframe?' }] })
+  const plan = call('plan', 'update_plan', { steps: planSteps })
+  const { controller, checkpoints } = setup(makeThread(), [
+    [complete([plan, ask])],
+    [complete([], 'Understood')],
+  ])
+  await controller.sendMessage('Start')
+  const awaiting = controller.getThread()
+  assert.equal(awaiting.status, 'awaiting_user')
+  assert.deepEqual(awaiting.currentPlan?.steps, planSteps)
+  assert.deepEqual(getPlanParts(awaiting).at(-1)?.steps, planSteps)
+  const beforePause = checkpoints.find(
+    ({ status, currentPlan }) => status === 'running' && currentPlan,
+  )
+  assert.deepEqual(awaiting.currentPlan, beforePause?.currentPlan)
+  await controller.sendMessage('This year')
+  const resolved = controller.getThread()
+  assert.equal(resolved.status, 'completed')
+  assert.ok(
+    resolved.messages.some(
+      (message) =>
+        message.role === 'user' &&
+        message.kind === 'clarification' &&
+        message.replyToRequestId === 'ask',
+    ),
+  )
+  assert.ok(
+    resolved.messages.some(
+      (message) =>
+        message.role === 'assistant' &&
+        message.parts.some((part) => part.type === 'clarification' && part.answered),
+    ),
+  )
+
+  const { promise: asked, resolve: announceAsk } = Promise.withResolvers<void>()
+  const { promise: proceed, resolve: allowAsk } = Promise.withResolvers<void>()
+  const steered = setup(makeThread(), [
+    async function* () {
+      announceAsk()
+      await proceed
+      yield complete([ask])
+    },
+    [complete([], 'Using the new scope')],
+  ])
+  const run = steered.controller.sendMessage('Start')
+  await asked
+  steered.controller.enqueueSteering('Use last month')
+  allowAsk()
+  await run
+  assert.equal(steered.controller.getThread().status, 'completed')
+  assert.ok(
+    steered.controller
+      .getThread()
+      .messages.some(
+        (message) =>
+          message.role === 'assistant' &&
+          message.parts.some((part) => part.type === 'clarification' && part.supersededBySteering),
+      ),
+  )
+})
+
+it('drains edits and reordering after the tool batch, and drains again after a direct reply', async () => {
+  const { promise: working, resolve: announceWorker } = Promise.withResolvers<void>()
+  const { promise: release, resolve: finishWorker } = Promise.withResolvers<void>()
+  const { promise: replying, resolve: announceReply } = Promise.withResolvers<void>()
+  const { promise: releaseReply, resolve: finishReply } = Promise.withResolvers<void>()
+  const { controller, requests } = setup(
+    makeThread(),
+    [
+      [complete([search('first', 'one')])],
+      async function* () {
+        announceReply()
+        await releaseReply
+        yield complete([], 'A reply')
+      },
+      [complete([], 'Last reply')],
+    ],
+    async function* (req) {
+      announceWorker()
+      await release
+      assert.equal(req.signal?.aborted, false)
+      assert.equal(req.toolName, 'research_search')
+      yield workerOutcome(req)
+    },
+  )
+  const run = controller.sendMessage('Start')
+  await working
+  const a = controller.enqueueSteering('First')
+  const b = controller.enqueueSteering('Second')
+  const c = controller.enqueueSteering('Remove')
+  controller.editSteering(a, 'First edited')
+  controller.removeSteering(c)
+  controller.reorderSteering([b, a])
+  finishWorker()
+  await replying
+  assert.ok(
+    requests[1]?.messages.some(
+      (message) => message.role === 'user' && message.content === '1. Second\n\n2. First edited',
+    ),
+  )
+  assert.equal(requests[1]?.blackboard.learnings.length, 1)
+  controller.enqueueSteering('Do not finish yet')
+  finishReply()
+  await run
+  assert.equal(controller.getThread().status, 'completed')
+  assert.equal(requests.length, 3)
+  assert.ok(
+    requests[2]?.messages.some(
+      (message) =>
+        message.role === 'user' &&
+        message.kind === 'steering' &&
+        message.content === 'Do not finish yet',
+    ),
+  )
+})
+
+it('interrupts only unfinished searches, preserves checked evidence, and reuses released search budget', async () => {
+  const { promise: working, resolve: announceSlow } = Promise.withResolvers<void>()
+  const { promise: fastDone, resolve: announceFast } = Promise.withResolvers<void>()
+  const { controller, requests } = setup(
+    makeThread(),
+    [
+      [complete([search('fast', 'fast'), search('slow', 'slow')])],
+      [complete([search('retry', 'slow')])],
+      [complete([], 'Used preserved evidence')],
+    ],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      if (req.input.nodeId === '0-1') {
+        announceSlow()
+        await new Promise<void>((_resolve, reject) =>
+          req.signal!.addEventListener('abort', () => reject(req.signal!.reason), { once: true }),
+        )
+        return
+      }
+      yield workerOutcome(req)
+      if (req.input.nodeId === '0-0') announceFast()
+    },
+  )
+  const run = controller.sendMessage('Start')
+  await Promise.all([working, fastDone])
+  await controller.interruptAndSteer('Correct scope')
+  await run
+  const thread = controller.getThread()
+  assert.deepEqual(
+    thread.blackboard.learnings.map(({ learning }) => learning),
+    ['fast', 'slow'],
+  )
+  assert.deepEqual(
+    thread.graph.nodes.slice(1).map(({ status }) => status),
+    ['completed', 'interrupted', 'completed'],
+  )
+  assert.equal(requests[1]?.blackboard.budget.usedSearches, 1)
+  const replay = buildCoreMessagesFromThread({
+    messages: requests[1]!.messages,
+    dynamicContext: '',
+    mode: 'tools',
+    isDeepSeek: false,
+  })
+  const toolResults = replay.find(({ role }) => role === 'tool')
+  assert.deepEqual(
+    toolResults?.content.map(({ toolCallId }) => toolCallId),
+    ['fast', 'slow'],
+  )
+  assert.equal(JSON.parse(toolResults?.content[1]?.result).status, 'interrupted')
+})
+
+it('makes JSON fallback sticky across turns, retries once, and limits finalization tools', async () => {
+  const plan = call('p', 'update_plan', { steps: planSteps })
+  const { controller, checkpoints, requests } = setup(
+    makeThread(0, 0),
+    [
+      [
+        { type: 'mode-fallback', from: 'tools', to: 'json', reason: 'Unsupported' },
+        complete([plan], '', 'json'),
+      ],
+      [
+        { type: 'text-delta', delta: 'First attempt to discard' },
+        { type: 'error', code: 'validation', message: 'bad envelope', retryable: true },
+      ],
+      [complete([], 'Final summary', 'json')],
+    ],
+    undefined,
+    1,
+  )
+  await controller.sendMessage('Start')
+  assert.equal(controller.getThread().resolvedTransportMode, 'json')
+  assert.deepEqual(
+    requests.map(({ mode }) => mode),
+    ['auto', 'json', 'json'],
+  )
+  assert.deepEqual(requests[1]?.availability, {
+    canSearch: false,
+    canRead: false,
+    canWriteReport: false,
+    canPatchReport: false,
+    canAskUser: false,
+    canUpdatePlan: false,
+  })
+  assert.ok(
+    requests[2]?.messages.some(
+      (message) => message.role === 'user' && message.content.includes('previous response'),
+    ),
+  )
+  assert.ok(
+    checkpoints.every((snapshot) =>
+      snapshot.messages.every(
+        (message) => message.role !== 'user' || !message.content.includes('previous response'),
+      ),
+    ),
+  )
+  const done = controller.getThread()
+  assert.equal(done.status, 'completed')
+  assert.deepEqual(Object.keys(done.lastRetry!).sort(), [
+    'code',
+    'durationMs',
+    'occurredAt',
+    'turn',
+  ])
+  assert.equal(done.lastRetry?.turn, 2)
+  assert.equal(done.lastRetry?.code, 'validation')
+  assert.ok(Number.isInteger(done.lastRetry?.durationMs) && done.lastRetry!.durationMs >= 0)
+  assert.ok(Number.isFinite(Date.parse(done.lastRetry!.occurredAt)))
+  assert.ok(checkpoints.some((checkpoint) => checkpoint.lastRetry?.code === 'validation'))
+  assert.doesNotMatch(JSON.stringify(done.messages), /First attempt to discard|bad envelope/)
+  const expected: PlanStep[] = [
+    planSteps[0]!,
+    { ...planSteps[1]!, status: 'completed' },
+    { ...planSteps[2]!, status: 'skipped' },
+    planSteps[3]!,
+  ]
+  assert.deepEqual(done.currentPlan?.steps, expected)
+  assert.deepEqual(getPlanParts(done).at(-1)?.steps, expected)
+})
+
+it('keeps follow-up direct answers, searches, and report patching in the same thread with stable citations', async () => {
+  const initial = makeThread(0, 0)
+  initial.status = 'completed'
+  initial.blackboard.learnings = [{ ...firstLearning, sourceNodeId: '0' }]
+  initial.messages.push({ id: 'start', role: 'user', kind: 'initial', content: 'Start', createdAt })
+  initial.reports.push({
+    id: 'v1',
+    version: 1,
+    title: 'Existing',
+    markdown: '# Existing\n\n[1]',
+    headings: ['Existing'],
+    citationCount: 1,
+    citedIndices: [1],
+    createdAt,
+  })
+  initial.activeReportId = 'v1'
+  const patch = call('patch', 'patch_report', {
+    instruction: 'Update with evidence',
+    targetHeadings: ['Existing'],
+  })
+  const { controller } = setup(
+    initial,
+    [
+      [complete([], 'Existing evidence [1].')],
+      [complete([search('new', 'Second finding')])],
+      [complete([], 'New evidence [2].')],
+      [complete([search('another', 'Third finding'), patch])],
+      [complete([], 'Updated report.')],
+    ],
+    async function* (req) {
+      if (req.toolName === 'research_search') {
+        yield workerOutcome(req)
+      } else if (req.toolName === 'patch_report') {
+        assert.equal(req.input.learnings.length, 3)
+        yield {
+          type: 'report_complete',
+          outcome: {
+            kind: 'patch_report',
+            markdown: '# Existing\n\n[1] [2] [3]',
+            headings: ['Existing'],
+            citationCount: 3,
+            citedIndices: [1, 2, 3],
+            changedBlockIds: [12],
+          },
+        }
+      } else assert.fail('Unexpected worker')
+    },
+  )
+  await controller.sendMessage('What did you find?')
+  assert.equal(controller.getThread().blackboard.budget.usedSearches, 0)
+  assert.equal(controller.getThread().settings.maxSearches, 4)
+  await controller.sendMessage('Check further')
+  assert.equal(controller.getThread().blackboard.learnings[1]?.learning, 'Second finding')
+  await controller.sendMessage('Add one more result to the report')
+  const done = controller.getThread()
+  assert.deepEqual(done.blackboard.learnings[0], initial.blackboard.learnings[0])
+  assert.deepEqual(done.reports[0], initial.reports[0])
+  assert.equal(done.reports[1]?.parentVersionId, 'v1')
+  assert.equal(done.reports[1]?.version, 2)
+  assert.equal(done.status, 'completed')
+})
+
+it('restores interrupted checkpoints and drains steering while keeping native call results paired', async () => {
+  const initial = makeThread()
+  initial.status = 'interrupted'
+  initial.currentPlan = { steps: planSteps, updatedAt: createdAt }
+  initial.messages.push(
+    { id: 'start', role: 'user', kind: 'initial', content: 'Start', createdAt },
+    {
+      id: 'assistant',
+      role: 'assistant',
+      createdAt,
+      parts: [
+        { type: 'reasoning', text: 'Checking.', streaming: true },
+        {
+          type: 'tool_call',
+          toolName: 'research_search',
+          callId: 'pending',
+          status: 'running',
+          input: {},
+        },
+        { type: 'plan', steps: planSteps, scopeVersion: 1 },
+      ],
+    },
+  )
+  initial.steeringQueue.push({ id: 'steer', content: 'Use the new scope', createdAt })
+  const { controller, requests, checkpoints } = setup(initial, [
+    [complete([], 'Resumed with the new scope.')],
+  ])
+  await controller.resumeFromCheckpoint()
+  const messages = requests[0]!.messages
+  const assistant = messages.find(({ role }) => role === 'assistant')
+  assert.equal(assistant?.parts[0]?.type === 'reasoning' && assistant.parts[0].streaming, false)
+  assert.equal(
+    assistant?.parts[1]?.type === 'tool_call' && assistant.parts[1].status,
+    'interrupted',
+  )
+  assert.equal(messages.at(-1)?.role, 'user')
+  assert.deepEqual(requests[0]?.currentPlan, initial.currentPlan)
+  assert.deepEqual(assistant?.parts[2], getPlanParts(initial)[0])
+  for (const snapshot of checkpoints.filter(({ status }) => status === 'running')) {
+    assert.deepEqual(snapshot.currentPlan, initial.currentPlan)
+    assert.deepEqual(getPlanParts(snapshot), getPlanParts(initial))
+  }
+  const projected = buildCoreMessagesFromThread({
+    messages,
+    mode: 'tools',
+    isDeepSeek: false,
+    dynamicContext: '',
+  })
+  const replay = projected.find(({ role }) => role === 'tool')
+  assert.equal(replay?.content[0]?.toolCallId, 'pending')
+  assert.equal(JSON.parse(replay?.content[0]?.result).status, 'interrupted')
+  const done = controller.getThread()
+  assert.equal(done.status, 'completed')
+  assert.notEqual(done.currentPlan?.updatedAt, createdAt)
+  assert.deepEqual(done.steeringQueue, [])
+})
+
+it('interrupts a streaming report without replacing its committed predecessor', async () => {
+  const initial = makeThread()
+  initial.status = 'completed'
+  initial.blackboard.learnings = [{ ...firstLearning, sourceNodeId: '0' }]
+  initial.reports.push({
+    id: 'v1',
+    version: 1,
+    title: 'Existing',
+    markdown: '# Existing\n\n[1]',
+    headings: ['Existing'],
+    citationCount: 1,
+    citedIndices: [1],
+    createdAt,
+  })
+  initial.activeReportId = 'v1'
+  const { promise: streaming, resolve: announceDraft } = Promise.withResolvers<void>()
+  const { controller, requests } = setup(
+    initial,
+    [[complete([call('report', 'write_report', {})])], [complete([], 'Kept the previous report.')]],
+    async function* (req) {
+      assert.equal(req.toolName, 'write_report')
+      yield { type: 'report_delta', delta: '# Partial draft' }
+      await new Promise<void>((_resolve, reject) => {
+        req.signal!.addEventListener('abort', () => reject(req.signal!.reason), { once: true })
+        announceDraft()
+      })
+    },
+  )
+  const run = controller.sendMessage('Rewrite the report')
+  await streaming
+  await controller.interruptAndSteer('Keep the old report')
+  await run
+  assert.deepEqual(controller.getThread().reports, initial.reports)
+  assert.equal(controller.getThread().activeReportId, 'v1')
+  assert.equal(requests[1]?.activeReportSummary?.version, 1)
+  const reportCall = requests[1]?.messages.find((message) => message.role === 'assistant')
+  assert.ok(
+    reportCall?.role === 'assistant' &&
+      reportCall.parts.some((part) => part.type === 'tool_call' && part.status === 'interrupted'),
+  )
+})

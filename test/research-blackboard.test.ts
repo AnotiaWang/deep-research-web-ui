@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createResearchBlackboard, normalizeQueryKey } from '../lib/core/research-blackboard.ts'
-import type { ResearchLearning } from '../shared/types/research-session.ts'
+import { createSourceReader } from '~~/lib/core/read-source'
+import {
+  createResearchBlackboard,
+  hashSourceContent,
+  hydrateResearchBlackboard,
+  normalizeQueryKey,
+  normalizeSourceContent,
+} from '~~/lib/core/research-blackboard'
+import { InvalidSearchDateRangeError } from '~~/shared/utils/search-plan'
+import type { ResearchLearning } from '~~/shared/types/research-session'
 
 function makeBlackboard(overrides: Partial<Parameters<typeof createResearchBlackboard>[0]> = {}) {
   return createResearchBlackboard({
@@ -15,6 +23,123 @@ function makeBlackboard(overrides: Partial<Parameters<typeof createResearchBlack
 function searchPlan(query: string) {
   return { query, researchGoal: 'Find evidence about the topic' }
 }
+
+describe('V2 blackboard checkpoints', () => {
+  const url = 'https://example.com/verified'
+  const evidence: ResearchLearning = {
+    url,
+    learning: 'Evidence stays at citation 1',
+    evidence: {
+      excerpt: 'The source gives a verified result.',
+      sourceType: 'page',
+      retrievedAt: '2026-01-01',
+    },
+  }
+  it('round trips budget, evidence, ordered sources, node IDs and fingerprints without saving pending reservations', () => {
+    const board = makeBlackboard({ maxSearches: 2, maxReads: 2 })
+    const [first] = board.planTasks([searchPlan('Completed')], 1)
+    const [pending] = board.planTasks([searchPlan('Pending')], 1)
+    board.recordTaskOutcome({ ...first!, status: 'verified', learnings: [evidence] })
+    board.recordDiscoveredSources(first!.nodeId, [
+      { url, sourceType: 'page' },
+      { url: `${url}/other` },
+    ])
+    board.recordReadAttempts([url, `${url}#part`])
+    const content = `  ${evidence.evidence!.excerpt}\n A large irrelevant page body.  `
+    board.recordExtractedSources([{ url, content, sourceType: 'page' }], [evidence])
+    const snapshot = board.serialize()
+    assert.deepEqual(snapshot.budget, {
+      maxSearches: 2,
+      usedSearches: 1,
+      maxReads: 2,
+      usedReads: 1,
+    })
+    assert.deepEqual(
+      [snapshot.maxSearches, snapshot.usedSearches, snapshot.maxReads, snapshot.usedReads],
+      [2, 1, 2, 1],
+    )
+    assert.deepEqual(snapshot.extractedSourceHashes[url], [
+      hashSourceContent(normalizeSourceContent(content)),
+    ])
+    assert.ok(!JSON.stringify(snapshot).includes('large irrelevant page body'))
+    const resumed = hydrateResearchBlackboard(snapshot)
+    assert.deepEqual(resumed.serialize(), snapshot)
+    snapshot.learnings[0]!.evidence!.excerpt = 'changed externally'
+    assert.equal(resumed.getLearnings()[0]?.evidence?.excerpt, evidence.evidence!.excerpt)
+    assert.equal(
+      resumed.isSourceCovered({ url: `${url}#part`, content: normalizeSourceContent(content) }),
+      true,
+    )
+    assert.equal(resumed.isSourceCovered({ url, content: 'Changed source' }), false)
+    const [retried] = resumed.planTasks([searchPlan('Pending')], 1)
+    assert.ok(retried)
+    assert.notEqual(retried.nodeId, pending!.nodeId)
+    resumed.releasePendingNode(retried.nodeId)
+    assert.ok(resumed.planTasks([searchPlan('Pending')], 1).length)
+    assert.equal(resumed.serialize().budget.usedSearches, 1)
+    assert.deepEqual(resumed.grantFollowUpBudget(), { maxSearches: 6, maxReads: 6 })
+    assert.deepEqual(resumed.grantFollowUpBudget(), { maxSearches: 6, maxReads: 6 })
+  })
+
+  it('applies Steering atomically and allows the same query in a newly scoped search', () => {
+    const board = makeBlackboard({
+      maxReads: 3,
+      initialLearnings: [evidence],
+      baseConstraints: { timeRange: 'year' },
+    })
+    const before = board.serialize().learnings
+    const [task] = board.planTasks([searchPlan('Repeat')], 1)
+    board.recordTaskOutcome({ ...task!, status: 'verified' })
+    board.updateScopeConstraints({
+      startDate: '2026-01-01',
+      endDate: '2026-02-01',
+      excludeDomains: ['EXAMPLE.COM'],
+      scopeNotes: ['Primary documents'],
+    })
+    assert.equal(board.getScopeConstraints().searchConstraints.timeRange, undefined)
+    const scoped = board.serialize()
+    assert.throws(
+      () => board.updateScopeConstraints({ startDate: '2026-03-01', scopeNotes: ['bad'] }),
+      InvalidSearchDateRangeError,
+    )
+    assert.deepEqual(board.serialize(), scoped)
+    assert.deepEqual(scoped.baseConstraints.excludeDomains, ['example.com'])
+    assert.deepEqual(scoped.learnings, before)
+    assert.equal(board.planTasks([searchPlan('Repeat')], 1).length, 1)
+    board.updateScopeConstraints({
+      excludeDomains: [],
+      excludeDomainsMode: 'replace',
+      scopeNotes: ['New direction'],
+      scopeNotesMode: 'replace',
+      timeRange: 'week',
+    })
+    assert.deepEqual(board.getScopeConstraints(), {
+      searchConstraints: { timeRange: 'week', includeDomains: undefined },
+      excludeDomains: [],
+      scopeNotes: ['New direction'],
+      version: 2,
+    })
+  })
+
+  it('skips previously attempted pages and returns only newly issued requests', async () => {
+    const called: string[] = []
+    const reader = createSourceReader(
+      async (address) => {
+        called.push(address)
+        return undefined
+      },
+      undefined,
+      { maxReads: 2, initialUsedReads: 1, initialAttemptedUrls: [`${url}#past`] },
+    )
+    assert.equal(reader.hasReadAttempt(url), true)
+    await reader.read({ url })
+    await reader.read({ url: `${url}/new` })
+    await reader.read({ url: `${url}/another` })
+    assert.deepEqual(called, [`${url}/new`])
+    assert.deepEqual(reader.getAttemptedUrls(), [`${url}/new`])
+    assert.equal(reader.remainingReads(), 0)
+  })
+})
 
 describe('query planning', () => {
   it('normalizes case and whitespace while preserving meaningful punctuation', () => {

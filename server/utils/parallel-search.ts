@@ -13,7 +13,7 @@ import { searchConstraintsSchema, resolveSearchPlan } from '~~/shared/utils/sear
 import { abortable, throwIfAborted } from '~~/shared/utils/abort'
 import type { WebSearchResult } from '~~/shared/types/types'
 
-const endpoint = 'https://search.parallel.ai/mcp'
+export const PARALLEL_SEARCH_ENDPOINT = 'https://search.parallel.ai/mcp'
 const timeoutMs = 60_000
 const maxResponseBytes = 2 * 1024 * 1024
 const resultSchema = z.object({
@@ -112,7 +112,7 @@ export function createParallelWebSearch(config: { fetch?: typeof fetch } = {}): 
         headers: response.headers,
       })
     }
-    const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
+    const transport = new StreamableHTTPClientTransport(new URL(PARALLEL_SEARCH_ENDPOINT), {
       fetch: boundedFetch,
       requestInit: { headers: { 'User-Agent': userAgent }, redirect: 'error' },
     })

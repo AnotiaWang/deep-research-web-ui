@@ -1,7 +1,7 @@
 import { assertAccessAuthorized } from '~~/server/utils/access'
 
 /**
- * Guards every API route.
+ * Guards API routes other than the access-status probe and static Nuxt icon sets.
  *
  * Two path interpretations are needed here, and they are not interchangeable:
  *
@@ -18,7 +18,7 @@ export default defineEventHandler((event) => {
   const rawPathname = getRequestURL(event).pathname
   const canonicalPath = event.path.split('?')[0] ?? ''
 
-  if (canonicalPath === '/api/access') return
+  if (canonicalPath === '/api/access' || canonicalPath.startsWith('/api/_nuxt_icon/')) return
   const isApiPath = rawPathname.startsWith('/api/') || canonicalPath.startsWith('/api/')
   if (!isApiPath) return
 

@@ -9,9 +9,8 @@ import type { H3Event } from 'h3'
  * bounds the sum, and it has to run before the body is read.
  */
 export const REQUEST_BODY_LIMITS = {
-  '/api/research': 2 * 1024 * 1024,
-  '/api/feedback': 256 * 1024,
-  '/api/report': 8 * 1024 * 1024,
+  '/api/agent/turn': 2 * 1024 * 1024,
+  '/api/agent/tool': 8 * 1024 * 1024,
 } as const
 
 export class RequestBodyTooLargeError extends Error {

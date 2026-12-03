@@ -27,21 +27,17 @@ export default defineNuxtConfig({
         process.env.NUXT_PUBLIC_WEB_SEARCH_CONCURRENCY_LIMIT,
         2,
       ),
-      webSearchSearchLanguage: process.env.NUXT_PUBLIC_WEB_SEARCH_SEARCH_LANGUAGE || 'en',
+      webSearchSearchLanguage: process.env.NUXT_PUBLIC_WEB_SEARCH_SEARCH_LANGUAGE || '',
       tavilyAdvancedSearch: process.env.NUXT_PUBLIC_TAVILY_ADVANCED_SEARCH === 'true',
       tavilySearchTopic: process.env.NUXT_PUBLIC_TAVILY_SEARCH_TOPIC || 'general',
       googlePseId: process.env.NUXT_PUBLIC_GOOGLE_PSE_ID,
-      researchFeedbackTimeoutMs: positiveInteger(
-        process.env.NUXT_PUBLIC_RESEARCH_FEEDBACK_TIMEOUT_MS,
-        120_000,
+      agentTurnTimeoutMs: positiveInteger(
+        process.env.NUXT_PUBLIC_AGENT_TURN_TIMEOUT_MS,
+        positiveInteger(process.env.NUXT_PUBLIC_RESEARCH_FEEDBACK_TIMEOUT_MS, 120_000),
       ),
-      researchResearchTimeoutMs: positiveInteger(
-        process.env.NUXT_PUBLIC_RESEARCH_RESEARCH_TIMEOUT_MS,
-        900_000,
-      ),
-      researchReportTimeoutMs: positiveInteger(
-        process.env.NUXT_PUBLIC_RESEARCH_REPORT_TIMEOUT_MS,
-        300_000,
+      agentToolTimeoutMs: positiveInteger(
+        process.env.NUXT_PUBLIC_AGENT_TOOL_TIMEOUT_MS,
+        positiveInteger(process.env.NUXT_PUBLIC_RESEARCH_RESEARCH_TIMEOUT_MS, 300_000),
       ),
     },
     // Private server-only configuration
@@ -78,7 +74,8 @@ export default defineNuxtConfig({
   },
 
   colorMode: {
-    preference: 'system',
+    preference: 'light',
+    fallback: 'light',
     dataValue: 'theme',
     classSuffix: '',
     storage: 'cookie',

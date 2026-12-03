@@ -1,13 +1,7 @@
 import { researchLearningSchema } from '~~/shared/utils/research-learning'
 import { z } from 'zod'
-import { createRuntimeId } from '~~/shared/utils/id'
 import { researchHistoryGraphSchema } from '~/utils/research-history-graph'
-import type {
-  NewResearchHistoryItem,
-  ResearchHistory,
-  ResearchHistoryItem,
-  ResearchHistoryItemUpdates,
-} from '~/types/history'
+import type { ResearchHistory, ResearchHistoryItem } from '~/types/history'
 
 const researchFeedbackSchema = z.object({
   assistantQuestion: z.string(),
@@ -37,55 +31,6 @@ const importedResearchHistoryItemSchema = researchHistoryItemSchema.extend({
 const storedHistoryContainerSchema = z.object({
   items: z.array(z.unknown()),
 })
-
-export const HISTORY_ITEM_LIMIT = 100
-
-/**
- * Merges persisted history into items created before it finished loading.
- * In-memory items win on ID conflicts because they are the most recent edits.
- */
-export function mergeHistoryItems(
-  current: ResearchHistoryItem[],
-  loaded: ResearchHistoryItem[],
-): ResearchHistoryItem[] {
-  const ids = new Set(current.map((item) => item.id))
-  return [...current, ...loaded.filter((item) => !ids.has(item.id))].slice(0, HISTORY_ITEM_LIMIT)
-}
-
-interface CreateResearchHistoryItemOptions {
-  id?: string
-  timestamp?: string
-}
-
-export function createResearchHistoryItem(
-  item: NewResearchHistoryItem,
-  options: CreateResearchHistoryItemOptions = {},
-): ResearchHistoryItem {
-  const timestamp = options.timestamp ?? new Date().toISOString()
-  return {
-    ...item,
-    id: options.id ?? createRuntimeId(),
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  }
-}
-
-export function updateResearchHistoryItem(
-  items: ResearchHistoryItem[],
-  id: string,
-  updates: ResearchHistoryItemUpdates,
-  timestamp = new Date().toISOString(),
-) {
-  const existing = items.find((item) => item.id === id)
-  if (!existing) return null
-  return {
-    ...existing,
-    ...updates,
-    id: existing.id,
-    createdAt: existing.createdAt,
-    updatedAt: timestamp,
-  } satisfies ResearchHistoryItem
-}
 
 function normalizeStoredHistoryItem(item: unknown): ResearchHistoryItem | null {
   const parsed = researchHistoryItemSchema.safeParse(item)

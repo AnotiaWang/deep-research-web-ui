@@ -287,14 +287,13 @@
 </script>
 
 <template>
-  <div>
-    <UModal v-model:open="showModal" :title="$t('settings.title')">
-      <UButton
-        icon="i-lucide-settings"
-        :aria-label="$t('settings.title')"
-        :title="$t('settings.title')"
-      />
-
+  <div class="contents">
+    <USlideover
+      v-model:open="showModal"
+      side="right"
+      :title="$t('settings.title')"
+      :ui="{ content: 'max-w-md' }"
+    >
       <template #body>
         <UAccordion v-model="activeSections" type="multiple" :items="settingSections" collapsible>
           <!-- AI provider -->
@@ -561,7 +560,7 @@
 
       <template #footer>
         <div class="flex items-center justify-between gap-2 w-full">
-          <p class="text-sm text-gray-500">
+          <p class="text-sm text-[var(--ws-ink-muted)]">
             {{ isServerMode ? $t('serverMode.configNotice') : $t('settings.disclaimer') }}
           </p>
           <UButton
@@ -574,6 +573,6 @@
           </UButton>
         </div>
       </template>
-    </UModal>
+    </USlideover>
   </div>
 </template>

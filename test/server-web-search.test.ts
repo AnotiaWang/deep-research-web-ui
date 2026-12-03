@@ -5,13 +5,7 @@ import path from 'node:path'
 import { it } from 'node:test'
 import type { RuntimeConfig } from 'nuxt/schema'
 
-// Nitro supplies this global when loading the route in production.
-const globals = globalThis as any
-const previousHandler = globals.defineEventHandler
-globals.defineEventHandler = (handler: unknown) => handler
-const { createServerWebSearch } = await import('../server/api/research.post.ts')
-if (previousHandler === undefined) delete globals.defineEventHandler
-else globals.defineEventHandler = previousHandler
+import { createServerWebSearch } from '../server/utils/server-runtime.ts'
 
 function config(apiKey?: string, provider = 'youcom') {
   return {
@@ -116,7 +110,7 @@ it('uses keyless Keenable search and source reading without a key pool when no k
   globalThis.fetch = async (input, init) => {
     requests.push({ url: new URL(String(input)), headers: new Headers(init?.headers) })
     return requests.at(-1)!.url.pathname.startsWith('/v1/fetch')
-      ? Response.json({ results: [{ url: 'https://example.com', content: 'Page body' }] })
+      ? Response.json({ results: [{ url: 'https://8.8.8.8/', content: 'Page body' }] })
       : Response.json({ results: [{ url: 'https://example.com', snippet: 'Result' }] })
   }
   try {
@@ -124,7 +118,7 @@ it('uses keyless Keenable search and source reading without a key pool when no k
       const search = createServerWebSearch(config(key, 'keenable'))
       const results = await search('Nuxt', {})
       assert.equal(results[0]?.content, 'Result')
-      const page = await search.readSource!('https://example.com', {})
+      const page = await search.readSource!('https://8.8.8.8/', {})
       assert.equal(page?.content, 'Page body')
     }
     assert.equal(requests.length, 6)
@@ -140,6 +134,19 @@ it('uses keyless Keenable search and source reading without a key pool when no k
   } finally {
     globalThis.fetch = previous
   }
+})
+
+it('blocks non-public read targets before calling the provider and rejects non-public final URLs', async (t) => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ results: [{ url: 'https://192.168.1.1/', content: 'Must be discarded' }] }),
+  )
+  const read = createServerWebSearch(config(undefined, 'keenable')).readSource!
+  for (const ip of ['127.0.0.1', '10.0.0.1']) {
+    await assert.rejects(read(`https://${ip}/`, {}), { name: 'SsrfBlockedError' })
+  }
+  assert.equal(upstream.mock.callCount(), 0)
+  await assert.rejects(read('https://8.8.8.8/', {}), { name: 'SsrfBlockedError' })
+  assert.equal(upstream.mock.callCount(), 1)
 })
 
 it('rotates configured Keenable keys and does not silently switch to keyless when all are disabled', async () => {
