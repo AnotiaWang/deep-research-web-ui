@@ -13,6 +13,8 @@ export type ConfigWebSearchProvider =
 
 export type AiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+export type OrchestratorExecutionMode = 'auto' | 'tools' | 'json'
+
 export interface ConfigAi {
   provider: ConfigAiProvider
   apiKey?: string
