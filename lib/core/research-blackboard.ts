@@ -1,4 +1,6 @@
+import { sourceReadLimits } from '~~/lib/core/read-source'
 import type { ResearchLearning } from '~~/shared/types/research-session'
+import type { WebSearchResult } from '~~/shared/types/types'
 import { estimateMaxSearches } from '~~/shared/utils/research-input'
 import { deduplicateLearnings } from '~~/shared/utils/research-learning'
 import {
@@ -6,6 +8,7 @@ import {
   type SearchConstraints,
   type SearchPlan,
 } from '~~/shared/utils/search-plan'
+import { normalizeReadableUrl } from '~~/shared/utils/source-url'
 
 export type BlackboardLearning = ResearchLearning & { sourceNodeId: string }
 export type BlackboardTaskStatus = 'verified' | 'no_evidence' | 'error'
@@ -20,6 +23,22 @@ export type BlackboardExecutedTask = {
   error?: string
 }
 export type PlannedBlackboardTask = SearchPlan & { nodeId: string; parentNodeId: string }
+export type PlannedSearchTask = PlannedBlackboardTask & { action: 'search' }
+export type PlannedReadTask = {
+  action: 'read'
+  urls: string[]
+  researchGoal: string
+  query: string
+  nodeId: string
+  parentNodeId: string
+}
+export type BlackboardSourceCandidate = {
+  url: string
+  title?: string
+  publishedAt?: string
+  sourceNodeId: string
+  read: boolean
+}
 
 export function normalizeQueryKey(query: string): string {
   return query.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -68,6 +87,7 @@ export function createResearchBlackboard({
   const childCounters = new Map<string, number>()
   const seenSearches = new Set<string>()
   const pendingNodeIds = new Set<string>()
+  const discoveredSources = new Map<string, BlackboardSourceCandidate>()
   let learnings: BlackboardLearning[] = deduplicateLearnings(initialLearnings).map((learning) => ({
     ...learning,
     sourceNodeId: anchorNodeId,
@@ -107,13 +127,17 @@ export function createResearchBlackboard({
     return Math.max(0, maxSearches - usedSearches)
   }
 
+  function taskPlanningLimit(maxCount: number): number {
+    // Planned tasks reserve slots until their outcomes count as used searches.
+    return Math.floor(Math.min(maxCount, remainingSearches() - pendingNodeIds.size))
+  }
+
   function planTasks(
     candidates: Array<SearchPlan & { parentNodeId?: string }>,
     maxCount: number,
     constraintsForParent?: (parentNodeId: string) => SearchConstraints | undefined,
   ): PlannedBlackboardTask[] {
-    // Reserve slots for planned tasks until their outcomes count as used searches.
-    const limit = Math.floor(Math.min(maxCount, remainingSearches() - pendingNodeIds.size))
+    const limit = taskPlanningLimit(maxCount)
     const selected = new Map<string, SearchPlan & { parentNodeId?: string }>()
     for (const { parentNodeId: requestedParent, ...candidate } of candidates) {
       if (selected.size >= limit) break
@@ -133,6 +157,89 @@ export function createResearchBlackboard({
       pendingNodeIds.add(node.nodeId)
       return { ...plan, ...node }
     })
+  }
+
+  function recordDiscoveredSources(
+    nodeId: string,
+    results: Pick<WebSearchResult, 'url' | 'title' | 'publishedAt' | 'sourceType'>[],
+  ): void {
+    for (const result of results) {
+      const url = normalizeReadableUrl(result.url)
+      if (!url) continue
+      const candidate = discoveredSources.get(url)
+      const read = result.sourceType === 'page'
+      if (candidate) {
+        candidate.title ||= result.title
+        candidate.publishedAt ||= result.publishedAt
+        candidate.read ||= read
+      } else {
+        discoveredSources.set(url, {
+          url,
+          title: result.title,
+          publishedAt: result.publishedAt,
+          sourceNodeId: nodeId,
+          read,
+        })
+      }
+    }
+  }
+
+  function markSourceRead(url: string): void {
+    const id = normalizeReadableUrl(url)
+    const candidate = id && discoveredSources.get(id)
+    if (candidate) candidate.read = true
+  }
+
+  function isDiscoveredUrl(url: string): boolean {
+    const id = normalizeReadableUrl(url)
+    return id !== undefined && discoveredSources.has(id)
+  }
+
+  function getUnreadSourceCandidates(limit = Infinity): ReadonlyArray<BlackboardSourceCandidate> {
+    const candidates: BlackboardSourceCandidate[] = []
+    const maxCount = Math.floor(limit)
+    for (const candidate of discoveredSources.values()) {
+      if (candidates.length >= maxCount) break
+      if (!candidate.read) candidates.push({ ...candidate })
+    }
+    return candidates
+  }
+
+  function planReadTasks(
+    candidates: Array<{ urls: string[]; researchGoal: string; parentNodeId?: string }>,
+    options: { maxCount: number; remainingReads: number; maxUrlsPerTask?: number },
+  ): PlannedReadTask[] {
+    const taskLimit = taskPlanningLimit(options.maxCount)
+    const perTaskLimit = Math.floor(options.maxUrlsPerTask ?? sourceReadLimits.perNode)
+    let readsLeft = Math.floor(options.remainingReads)
+    if (!(taskLimit > 0 && perTaskLimit > 0 && readsLeft > 0)) return []
+
+    const reservedUrls = new Set<string>()
+    const tasks: PlannedReadTask[] = []
+    for (const { urls: requestedUrls, researchGoal, parentNodeId } of candidates) {
+      if (tasks.length >= taskLimit || readsLeft === 0) break
+      const urlLimit = Math.min(perTaskLimit, readsLeft)
+      const urls: string[] = []
+      for (const requestedUrl of requestedUrls) {
+        if (urls.length >= urlLimit) break
+        const url = normalizeReadableUrl(requestedUrl)
+        if (!url || reservedUrls.has(url) || discoveredSources.get(url)?.read !== false) continue
+        urls.push(url)
+        reservedUrls.add(url)
+      }
+      const firstUrl = urls[0]
+      if (!firstUrl) continue
+
+      const label = researchGoal.trim().replace(/\s+/g, ' ') || new URL(firstUrl).hostname
+      const characters = Array.from(label)
+      const query =
+        characters.length > 80 ? `${characters.slice(0, 79).join('').trimEnd()}…` : label
+      const node = allocateChildNodeId(parentNodeId)
+      pendingNodeIds.add(node.nodeId)
+      readsLeft -= urls.length
+      tasks.push({ action: 'read', urls, researchGoal, query, ...node })
+    }
+    return tasks
   }
 
   function recordTaskOutcome({
@@ -219,7 +326,12 @@ export function createResearchBlackboard({
     allocateChildNodeId,
     registerExistingNode,
     recordAttemptedSearch,
+    recordDiscoveredSources,
+    markSourceRead,
+    isDiscoveredUrl,
+    getUnreadSourceCandidates,
     planTasks,
+    planReadTasks,
     recordTaskOutcome,
     remainingSearches,
     remainingRounds,
