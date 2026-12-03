@@ -19,6 +19,7 @@ import {
 } from '~~/lib/core/web-search'
 import type { ConfigAi, ConfigWebSearchProvider } from '~~/shared/types/config'
 import { abortable, throwIfAborted } from '~~/shared/utils/abort'
+import { parseAiProtocol } from '~~/shared/utils/ai-model'
 import { parseAiReasoningEffort, parseAiTemperature } from '~~/shared/utils/ai-model-settings'
 import { getApiKeyPool } from '~~/server/utils/api-key-pool'
 import { createParallelWebSearch, PARALLEL_SEARCH_ENDPOINT } from '~~/server/utils/parallel-search'
@@ -67,6 +68,7 @@ export function createServerAiConfig(runtimeConfig: RuntimeConfig): ConfigAi {
   const config = runtimeConfig.public
   return {
     provider: config.aiProvider as ConfigAi['provider'],
+    protocol: parseAiProtocol(config.aiProtocol),
     apiKey: runtimeConfig.aiApiKey,
     apiBase: runtimeConfig.aiApiBase,
     model: config.aiModel,

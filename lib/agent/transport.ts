@@ -33,12 +33,25 @@ import type {
   AgentTurnEvent,
   AgentTurnResult,
   AssistantMessagePart,
+  ReasoningProviderMetadata,
   ThreadMessage,
 } from '~~/shared/types/agent-thread'
 import type { ConfigAi, OrchestratorExecutionMode } from '~~/shared/types/config'
 import { isAbortError, isTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
-import { getLanguageModel, getMaxOutputTokens } from '~~/shared/utils/ai-model'
+import {
+  getApiBase,
+  getLanguageModel,
+  getMaxOutputTokens,
+  getResponsesBase,
+  resolveAiProtocol,
+} from '~~/shared/utils/ai-model'
 import { getAiModelSettings } from '~~/shared/utils/ai-model-settings'
+import {
+  agentApiLimits,
+  reasoningMetadataBytes,
+  reasoningProviderMetadataSchema,
+} from '~~/shared/utils/agent-api'
+import { classifyAiProviderError } from '~~/shared/utils/errors'
 import { createRuntimeId } from '~~/shared/utils/id'
 import { removeJsonMarkdown, structuredOutputError } from '~~/shared/utils/json'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
@@ -62,6 +75,8 @@ export interface AgentTransport {
 }
 
 type ToolPart = Extract<AssistantMessagePart, { type: 'tool_call' }>
+type AssistantContent = Extract<ModelMessage, { role: 'assistant' }>['content']
+type ReasoningPart = Extract<Exclude<AssistantContent, string>[number], { type: 'reasoning' }>
 
 export const MAX_TOOL_RESULT_CHARS = 32_000
 
@@ -87,11 +102,25 @@ function serializeToolResult(call: ToolPart, compact: boolean): string {
 interface ModelMessageProjectionOptions {
   messages: ReadonlyArray<ThreadMessage>
   mode: 'tools' | 'json'
-  isDeepSeek: boolean
+  protocol?: ReturnType<typeof resolveAiProtocol>
+  reasoningReplay?: ReturnType<typeof getAiModelSettings>['reasoningReplay']
+  reasoningSource?: string
   hasNativeTools?: boolean
   dynamicContext: string
   jsonSchemaInstruction?: string
   maxHistoryTokens?: number
+}
+
+async function getReasoningSource(
+  config: ConfigAi,
+  protocol: ReturnType<typeof resolveAiProtocol>,
+) {
+  if (!globalThis.crypto?.subtle) return
+  const base = protocol === 'responses' ? getResponsesBase(config) : getApiBase(config)
+  // Store a route fingerprint rather than sending a server's private endpoint over SSE.
+  const route = JSON.stringify([protocol, config.provider, base.replace(/\/+$/, ''), config.model])
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(route))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 // Count the same history as before the SDK upgrade; the new output wrapper is only a
@@ -119,6 +148,7 @@ function historyCost(messages: ModelMessage[]) {
           return {
             ...message,
             content: message.content.map((part) => {
+              if (part.type === 'reasoning') return { type: part.type, text: part.text }
               if (part.type !== 'tool-call') return part
               const { input, ...call } = part
               return { ...call, args: input }
@@ -134,8 +164,26 @@ function historyCost(messages: ModelMessage[]) {
 export function buildCoreMessagesFromThread(
   options: ModelMessageProjectionOptions,
 ): ModelMessage[] {
-  const { mode, isDeepSeek, jsonSchemaInstruction } = options
+  const { mode, protocol, reasoningReplay, reasoningSource, jsonSchemaInstruction } = options
   const lastUserIndex = options.messages.findLastIndex(({ role }) => role === 'user')
+  let replayBudget: number = agentApiLimits.historyReasoningMetadataBytes
+  const providerReasoning = new Map<number, ReasoningProviderMetadata>()
+  if (reasoningSource) {
+    for (let index = options.messages.length - 1; index >= 0; index--) {
+      const message = options.messages[index]!
+      if (message.role !== 'assistant') continue
+      const metadata = message.parts.find(
+        (part) => part.type === 'reasoning' && part.providerMetadata?.source === reasoningSource,
+      )
+      if (metadata?.type !== 'reasoning') continue
+      const parsed = reasoningProviderMetadataSchema.safeParse(metadata.providerMetadata)
+      if (!parsed.success) continue
+      const size = reasoningMetadataBytes(parsed.data)
+      if (size > replayBudget) continue
+      replayBudget -= size
+      providerReasoning.set(index, parsed.data)
+    }
+  }
   const groups = options.messages.map((message, index) => {
     if (message.role === 'user') {
       const prefix = message.kind === 'steering' ? '[User Steering Update]\n' : ''
@@ -148,15 +196,56 @@ export function buildCoreMessagesFromThread(
       .flatMap((part) => (part.type === 'reasoning' ? [part.text] : []))
       .join('')
     const calls = message.parts.filter((part) => part.type === 'tool_call')
-    if (!calls.length && !text.trim()) return { messages: [] as ModelMessage[] }
-    if (mode === 'tools' && options.hasNativeTools === false && calls.length) {
+    const metadata = providerReasoning.get(index)
+    const useNativeHistory =
+      mode === 'tools' &&
+      options.hasNativeTools !== false &&
+      !(protocol === 'responses' && message.transportMode === 'json')
+    const responsesReasoning =
+      protocol === 'responses' && metadata?.type === 'responses' ? metadata.items : []
+    const portableReasoning: ReasoningPart[] = []
+    if (protocol !== 'responses' && metadata?.type === 'openrouter-chat') {
+      portableReasoning.push({
+        type: 'reasoning',
+        text: reasoning,
+        providerOptions: { openrouter: { reasoning_details: metadata.details } },
+      })
+    } else if (
+      useNativeHistory &&
+      (reasoningReplay === 'all' ||
+        (calls.length &&
+          (reasoningReplay === 'tool-calls' ||
+            (reasoningReplay === 'tool-turn' && index > lastUserIndex))))
+    ) {
+      portableReasoning.push({ type: 'reasoning', text: reasoning })
+    }
+    const responsesPart = ({
+      summary,
+      itemId,
+      encryptedContent,
+    }: (typeof responsesReasoning)[number]): ReasoningPart => ({
+      type: 'reasoning',
+      text: summary,
+      providerOptions: { openai: { itemId, reasoningEncryptedContent: encryptedContent } },
+    })
+    const textContent = (value: string): AssistantContent => {
+      const replay = [...portableReasoning, ...responsesReasoning.map(responsesPart)]
+      return replay.length
+        ? [...replay, ...(value ? [{ type: 'text' as const, text: value }] : [])]
+        : value
+    }
+    if (!calls.length && !text.trim() && !metadata) return { messages: [] as ModelMessage[] }
+    if (mode === 'tools' && !useNativeHistory && calls.length) {
       const summaries = calls.map((call) => {
         const { status, message } = toolResultSummary(call)
         return `Tool ${call.toolName} (${status}): ${message}`
       })
       return {
         messages: [
-          { role: 'assistant', content: [text, ...summaries].filter(Boolean).join('\n\n') },
+          {
+            role: 'assistant',
+            content: textContent([text, ...summaries].filter(Boolean).join('\n\n')),
+          },
         ] as ModelMessage[],
       }
     }
@@ -174,7 +263,10 @@ export function buildCoreMessagesFromThread(
               type: 'tool-result',
               ...call,
               // The v4 Chat adapters JSON-encoded this already serialized string on the wire.
-              output: { type: 'json', value: result },
+              output:
+                protocol === 'responses'
+                  ? { type: 'text', value: result }
+                  : { type: 'json', value: result },
             })),
           }
     }
@@ -182,31 +274,36 @@ export function buildCoreMessagesFromThread(
       mode === 'json'
         ? {
             role: 'assistant',
-            content: JSON.stringify({
-              ...(text.trim() && { reply: text }),
-              ...(calls.length && {
-                toolCalls: calls.map(({ toolName, input: args }) => ({ toolName, args })),
+            content: textContent(
+              JSON.stringify({
+                ...(text.trim() && { reply: text }),
+                ...(calls.length && {
+                  toolCalls: calls.map(({ toolName, input: args }) => ({ toolName, args })),
+                }),
               }),
-            }),
+            ),
           }
         : calls.length
           ? {
               role: 'assistant',
               content: [
+                ...portableReasoning,
                 ...(text.trim() ? [{ type: 'text' as const, text }] : []),
-                ...calls.map(({ callId: toolCallId, toolName, input }) => ({
-                  type: 'tool-call' as const,
-                  toolCallId,
-                  toolName,
-                  input,
-                })),
+                ...calls.flatMap(({ callId: toolCallId, toolName, input }) => [
+                  ...responsesReasoning
+                    .filter(({ beforeToolCallId }) => beforeToolCallId === toolCallId)
+                    .map(responsesPart),
+                  { type: 'tool-call' as const, toolCallId, toolName, input },
+                ]),
+                ...responsesReasoning
+                  .filter(
+                    ({ beforeToolCallId }) =>
+                      !calls.some(({ callId }) => callId === beforeToolCallId),
+                  )
+                  .map(responsesPart),
               ],
-              ...(isDeepSeek &&
-                index > lastUserIndex && {
-                  providerOptions: { openaiCompatible: { reasoning_content: reasoning } },
-                }),
             }
-          : { role: 'assistant', content: text }
+          : { role: 'assistant', content: textContent(text) }
     return calls.length
       ? { messages: [assistant, makeResults(false)], compact: () => makeResults(true) }
       : { messages: [assistant] }
@@ -249,26 +346,13 @@ function providerError(error: unknown): (ProviderError & { error?: ProviderError
   if (error && typeof error === 'object') return error
 }
 
-function providerStatus(error: unknown): number | undefined {
-  const value = providerError(error)
-  const detail = value?.error
-  const code = value?.code ?? detail?.code
-  return (
-    value?.statusCode ??
-    value?.status ??
-    detail?.statusCode ??
-    detail?.status ??
-    (/^[45]\d\d$/.test(String(code)) ? Number(code) : undefined)
-  )
-}
-
 export function isUnsupportedToolsError(error: unknown): boolean {
   const cause = RetryError.isInstance(error) ? error.lastError : error
   if (InvalidToolInputError.isInstance(cause) || NoSuchToolError.isInstance(cause)) return false
   const value = providerError(cause)
   const detail = value?.error
   if (value?.name === 'AbortError' || detail?.name === 'AbortError') return false
-  const status = providerStatus(cause)
+  const status = classifyAiProviderError(cause)?.status
   if (status !== 400 && status !== 422) return false
   if (
     [value?.code, detail?.code].some((code) =>
@@ -312,7 +396,8 @@ function classifyTurnError(
     : RetryError.isInstance(error)
       ? error.lastError
       : error
-  const status = providerStatus(cause)
+  const providerFailure = classifyAiProviderError(cause)
+  const status = providerFailure?.status
   let code: AgentErrorCode = 'unknown'
   if (isTimeoutError(cause)) code = 'timeout'
   else if (signal?.aborted || isAbortError(cause)) code = 'aborted'
@@ -322,12 +407,12 @@ function classifyTurnError(
     cause instanceof z.ZodError
   )
     code = 'validation'
-  else if (status) code = status >= 500 || status === 429 ? 'upstream' : 'http'
+  else if (providerFailure) code = status && (status >= 500 || status === 429) ? 'upstream' : 'http'
   else if (cause instanceof TypeError && /fetch|network/i.test(cause.message)) code = 'network'
   return {
     type: 'error',
     code,
-    message: getStreamErrorMessage({ error: cause }),
+    message: providerFailure?.message ?? getStreamErrorMessage({ error: cause }),
     retryable: ['timeout', 'validation', 'upstream', 'network'].includes(code),
   }
 }
@@ -342,6 +427,13 @@ export async function* runAgentTurnLocal(
     let mode = resolveOrchestratorMode(aiConfig, req.mode)
     let committedOutput = false
     const model = createModel(aiConfig)
+    const protocol = resolveAiProtocol(aiConfig)
+    const isOpenRouterChat = protocol === 'chat-completions' && aiConfig.provider === 'openrouter'
+    const reasoningSource =
+      protocol === 'responses' || isOpenRouterChat
+        ? await getReasoningSource(aiConfig, protocol)
+        : undefined
+    const { reasoningReplay } = getAiModelSettings(aiConfig)
     const maxTokens = getMaxOutputTokens(aiConfig)
     const { system, dynamicContext, maxHistoryTokens } = buildAgentPrompts(req, {
       contextSize: aiConfig.contextSize,
@@ -352,6 +444,11 @@ export async function* runAgentTurnLocal(
     const schema = buildAgentJsonTurnSchema(req.availability)
     while (true) {
       const result: AgentTurnResult = { text: '', reasoning: '', toolCalls: [], resolvedMode: mode }
+      const responseReasoning = new Map<
+        string,
+        { summary: string; toolIndex: number; itemId?: string; encryptedContent?: string }
+      >()
+      let routerDetails: unknown
       try {
         const jsonSchemaInstruction =
           mode === 'json'
@@ -363,7 +460,9 @@ export async function* runAgentTurnLocal(
           messages: buildCoreMessagesFromThread({
             messages: req.messages,
             mode,
-            isDeepSeek: model.provider === 'deepseek.chat',
+            protocol,
+            reasoningReplay,
+            reasoningSource,
             hasNativeTools,
             dynamicContext,
             jsonSchemaInstruction,
@@ -385,10 +484,36 @@ export async function* runAgentTurnLocal(
             case 'finish':
               result.finishReason = part.finishReason === 'other' ? 'unknown' : part.finishReason
               break
-            case 'reasoning-delta':
-              result.reasoning += part.text
-              yield { type: 'reasoning-delta', delta: part.text }
+            case 'finish-step': {
+              const details = part.providerMetadata?.openrouter?.reasoning_details
+              if (isOpenRouterChat && Array.isArray(details) && details.length)
+                routerDetails = details
               break
+            }
+            case 'reasoning-start':
+            case 'reasoning-delta':
+            case 'reasoning-end': {
+              if (part.type === 'reasoning-delta' && part.text) {
+                result.reasoning += part.text
+                yield { type: 'reasoning-delta', delta: part.text }
+              }
+              if (protocol === 'responses' && reasoningSource) {
+                const entry = responseReasoning.get(part.id) ?? {
+                  summary: '',
+                  toolIndex: result.toolCalls.length,
+                }
+                const metadata = part.providerMetadata?.openai
+                if (part.type === 'reasoning-delta') entry.summary += part.text
+                if (typeof metadata?.itemId === 'string') entry.itemId = metadata.itemId
+                if (typeof metadata?.reasoningEncryptedContent === 'string')
+                  entry.encryptedContent = metadata.reasoningEncryptedContent
+                responseReasoning.set(part.id, entry)
+              }
+              const details = part.providerMetadata?.openrouter?.reasoning_details
+              if (isOpenRouterChat && Array.isArray(details) && details.length)
+                routerDetails = details
+              break
+            }
             case 'text-delta':
               result.text += part.text
               if (mode === 'tools') {
@@ -397,6 +522,9 @@ export async function* runAgentTurnLocal(
               }
               break
             case 'tool-call': {
+              const details = part.providerMetadata?.openrouter?.reasoning_details
+              if (isOpenRouterChat && Array.isArray(details) && details.length)
+                routerDetails = details
               if (part.invalid) throw part.error
               if (mode !== 'tools') break
               if (
@@ -495,6 +623,43 @@ export async function* runAgentTurnLocal(
             retryable: true,
           }
           return
+        }
+        if (reasoningSource) {
+          // The SDK can emit several summary parts for one reasoning item, with
+          // the encrypted payload appearing only on its closing frames.
+          const responsesItems = new Map<
+            string,
+            {
+              itemId?: string
+              encryptedContent?: string
+              summary: string
+              beforeToolCallId?: string
+            }
+          >()
+          for (const [id, part] of responseReasoning) {
+            const key = part.itemId ?? id
+            const previous = responsesItems.get(key)
+            responsesItems.set(key, {
+              itemId: part.itemId,
+              encryptedContent: part.encryptedContent || previous?.encryptedContent,
+              summary: [previous?.summary, part.summary].filter(Boolean).join('\n'),
+              beforeToolCallId: previous
+                ? previous.beforeToolCallId
+                : result.toolCalls[part.toolIndex]?.callId,
+            })
+          }
+          const metadata = reasoningProviderMetadataSchema.safeParse(
+            protocol === 'responses'
+              ? {
+                  type: 'responses',
+                  source: reasoningSource,
+                  items: [...responsesItems.values()].filter(
+                    ({ encryptedContent }) => encryptedContent,
+                  ),
+                }
+              : { type: 'openrouter-chat', source: reasoningSource, details: routerDetails },
+          )
+          if (metadata.success) result.reasoningProviderMetadata = metadata.data
         }
         yield { type: 'turn-complete', result }
         return

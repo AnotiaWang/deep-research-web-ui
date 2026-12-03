@@ -6,6 +6,7 @@ import type {
   AgentTurnEvent,
   AssistantMessagePart,
   PlanStep,
+  ReasoningProviderMetadata,
   ThreadMessage,
 } from '~~/shared/types/agent-thread'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
@@ -39,6 +40,8 @@ export const agentApiLimits = {
   userMessageChars: 32_000,
   assistantTextChars: 64_000,
   reasoningChars: 64_000,
+  reasoningMetadataBytes: 192 * 1024,
+  historyReasoningMetadataBytes: 512 * 1024,
   toolResultChars: 32_000,
   toolCallsPerMessage: 16,
   planSteps: 20,
@@ -192,6 +195,74 @@ const historicalToolCall = z.strictObject({
 })
 
 const messageFields = { id: boundedText(128), createdAt: shortDate }
+const opaqueReasoning = z.string().min(1).max(agentApiLimits.reasoningMetadataBytes)
+const routerDetailFields = {
+  id: z.string().max(256).nullish(),
+  format: z.string().max(64).nullish(),
+  index: z.number().int().nonnegative().optional(),
+}
+const routerReasoningDetails = z.discriminatedUnion('type', [
+  z.object({
+    ...routerDetailFields,
+    type: z.literal('reasoning.text'),
+    text: z.string().max(agentApiLimits.reasoningChars).nullish(),
+    signature: opaqueReasoning.nullish(),
+  }),
+  z.object({
+    ...routerDetailFields,
+    type: z.literal('reasoning.summary'),
+    summary: z.string().max(agentApiLimits.reasoningChars),
+  }),
+  z.object({
+    ...routerDetailFields,
+    type: z.literal('reasoning.encrypted'),
+    data: opaqueReasoning,
+  }),
+])
+const reasoningSource = z.string().regex(/^[a-f0-9]{64}$/)
+const reasoningMetadataEncoder = new TextEncoder()
+export function reasoningMetadataBytes(metadata: ReasoningProviderMetadata) {
+  return reasoningMetadataEncoder.encode(JSON.stringify(metadata)).byteLength
+}
+
+export const reasoningProviderMetadataSchema = z
+  .discriminatedUnion('type', [
+    z.strictObject({
+      type: z.literal('responses'),
+      source: reasoningSource,
+      items: z
+        .array(
+          z.strictObject({
+            itemId: z.string().min(1).max(256).optional(),
+            encryptedContent: opaqueReasoning,
+            summary: z.string().max(agentApiLimits.reasoningChars),
+            beforeToolCallId: z.string().min(1).max(agentApiLimits.callIdChars).optional(),
+          }),
+        )
+        .min(1)
+        .max(32),
+    }),
+    z.strictObject({
+      type: z.literal('openrouter-chat'),
+      source: reasoningSource,
+      details: z.array(routerReasoningDetails).min(1).max(32),
+    }),
+  ])
+  .refine(
+    (metadata) => reasoningMetadataBytes(metadata) <= agentApiLimits.reasoningMetadataBytes,
+    'Reasoning metadata exceeds the message limit',
+  )
+
+function partsReasoningMetadataBytes(parts: AssistantMessagePart[]) {
+  return parts.reduce(
+    (total, part) =>
+      part.type === 'reasoning' && part.providerMetadata
+        ? total + reasoningMetadataBytes(part.providerMetadata)
+        : total,
+    0,
+  )
+}
+
 export const agentThreadMessageSchema = z.discriminatedUnion('role', [
   z.strictObject({
     ...messageFields,
@@ -216,6 +287,7 @@ export const agentThreadMessageSchema = z.discriminatedUnion('role', [
             type: z.literal('reasoning'),
             text: z.string().max(agentApiLimits.reasoningChars),
             streaming: z.boolean().optional(),
+            providerMetadata: reasoningProviderMetadataSchema.optional(),
           }),
           z.strictObject({
             type: z.literal('plan'),
@@ -249,13 +321,31 @@ export const agentThreadMessageSchema = z.discriminatedUnion('role', [
           parts.filter((part) => part.type === 'tool_call').length <=
           agentApiLimits.toolCallsPerMessage,
         'Too many historical tool calls in one message',
+      )
+      .refine(
+        (parts) => partsReasoningMetadataBytes(parts) <= agentApiLimits.reasoningMetadataBytes,
+        'Reasoning metadata exceeds the message limit',
       ),
   }),
 ])
 
 /** The wire format is the local transport request with its runtime AbortSignal omitted. */
 export const agentTurnRequestSchema = z.strictObject({
-  messages: z.array(agentThreadMessageSchema).min(1).max(agentApiLimits.messages),
+  messages: z
+    .array(agentThreadMessageSchema)
+    .min(1)
+    .max(agentApiLimits.messages)
+    .refine(
+      (messages) =>
+        messages.reduce(
+          (bytes, message) =>
+            message.role === 'assistant'
+              ? bytes + partsReasoningMetadataBytes(message.parts)
+              : bytes,
+          0,
+        ) <= agentApiLimits.historyReasoningMetadataBytes,
+      'Reasoning metadata exceeds the history limit',
+    ),
   blackboard: blackboardContextSchema,
   currentPlan: z.strictObject({ ...planFields, updatedAt: shortDate }).optional(),
   activeReportSummary: z
@@ -377,13 +467,19 @@ function projectHistoricalRecord(record: Record<string, unknown>) {
   return parsed.success ? parsed.data : { truncated: true }
 }
 
-function projectAssistantPart(part: AssistantMessagePart): AssistantMessagePart {
+function projectAssistantPart(
+  part: AssistantMessagePart,
+  keepReasoningMetadata: (
+    metadata: ReasoningProviderMetadata,
+  ) => ReasoningProviderMetadata | undefined,
+): AssistantMessagePart {
   switch (part.type) {
     case 'reasoning':
       return {
         type: part.type,
         text: part.text.slice(0, agentApiLimits.reasoningChars),
         streaming: part.streaming,
+        providerMetadata: part.providerMetadata && keepReasoningMetadata(part.providerMetadata),
       }
     case 'text':
       return {
@@ -445,7 +541,9 @@ function projectAssistantPart(part: AssistantMessagePart): AssistantMessagePart 
 }
 
 export function projectAgentHistory(messages: readonly ThreadMessage[]): ThreadMessage[] {
-  return messages.slice(-agentApiLimits.messages).map((message) => {
+  let historyBudget = agentApiLimits.historyReasoningMetadataBytes
+  const newestFirst = messages.slice(-agentApiLimits.messages).reverse()
+  const history = newestFirst.map((message): ThreadMessage => {
     const id = message.id.trim().slice(0, 128)
     const createdAt = message.createdAt.trim().slice(0, agentApiLimits.shortDateChars)
     if (message.role === 'user') {
@@ -459,6 +557,7 @@ export function projectAgentHistory(messages: readonly ThreadMessage[]): ThreadM
       }
     }
     let toolCalls = 0
+    let messageBudget: number = agentApiLimits.reasoningMetadataBytes
     return {
       id,
       createdAt,
@@ -469,9 +568,20 @@ export function projectAgentHistory(messages: readonly ThreadMessage[]): ThreadM
         .filter(
           (part) => part.type !== 'tool_call' || ++toolCalls <= agentApiLimits.toolCallsPerMessage,
         )
-        .map(projectAssistantPart),
+        .map((part) =>
+          projectAssistantPart(part, (metadata) => {
+            const parsed = reasoningProviderMetadataSchema.safeParse(metadata)
+            if (!parsed.success) return
+            const size = reasoningMetadataBytes(parsed.data)
+            if (size > messageBudget || size > historyBudget) return
+            messageBudget -= size
+            historyBudget -= size
+            return parsed.data
+          }),
+        ),
     }
   })
+  return history.reverse()
 }
 
 export type AgentServerErrorCode = CoreAgentErrorCode | 'ssrf_blocked'

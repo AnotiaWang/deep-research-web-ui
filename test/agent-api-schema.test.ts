@@ -6,6 +6,10 @@ import { createAgentLoop } from '~~/lib/agent/loop'
 import { buildAgentBlackboardContext, buildAgentPrompts } from '~~/lib/agent/prompts'
 import type { AgentToolRequest, AgentTurnRequest } from '~~/lib/agent/transport'
 import { createResearchBlackboard } from '~~/lib/core/research-blackboard'
+import type {
+  AssistantThreadMessage,
+  ReasoningProviderMetadata,
+} from '~~/shared/types/agent-thread'
 import { createServerAgentTransport } from '~/composables/useAgentTransport'
 import { migrateHistoryItemToThread } from '~/utils/thread-migration'
 import { readApiBody, REQUEST_BODY_LIMITS } from '../server/utils/request-body.ts'
@@ -13,6 +17,7 @@ import {
   agentApiLimits,
   agentToolRequestSchema,
   agentTurnRequestSchema,
+  projectAgentHistory,
 } from '../shared/utils/agent-api.ts'
 
 const rootQuery = 'How is research verified?'
@@ -108,6 +113,61 @@ it('accepts Exa as the Agent turn search provider', () => {
     agentTurnRequestSchema.parse({ ...turn, searchProvider: 'exa' }).searchProvider,
     'exa',
   )
+})
+
+it('keeps newest reasoning metadata whole within the history budget and accepts older text-only turns', () => {
+  const assistant = (id: string, encryptedContent: string): AssistantThreadMessage => ({
+    id,
+    createdAt,
+    role: 'assistant',
+    parts: [
+      {
+        type: 'reasoning',
+        text: '',
+        providerMetadata: {
+          type: 'responses',
+          source: 'a'.repeat(64),
+          items: [{ encryptedContent, summary: '' }],
+        },
+      },
+    ],
+  })
+  const ciphertext = 'a'.repeat(180 * 1024)
+  const messages = [
+    assistant('old', ciphertext),
+    assistant('second', ciphertext),
+    assistant('new', ciphertext),
+  ]
+  assert.equal(agentTurnRequestSchema.safeParse({ ...turn, messages }).success, false)
+  const projected = projectAgentHistory(messages)
+  const data = agentTurnRequestSchema.parse({ ...turn, messages: projected })
+  const replay = data.messages.flatMap((message) =>
+    message.role === 'assistant'
+      ? message.parts.flatMap((part) => (part.type === 'reasoning' ? [part.providerMetadata] : []))
+      : [],
+  )
+  assert.equal(replay[0], undefined)
+  assert.deepEqual(
+    replay.slice(1).map((entry) => entry?.type === 'responses' && entry.items[0]?.encryptedContent),
+    [ciphertext, ciphertext],
+  )
+  const oversized = assistant('oversized', 'a'.repeat(agentApiLimits.reasoningMetadataBytes))
+  assert.equal(agentTurnRequestSchema.safeParse({ ...turn, messages: [oversized] }).success, false)
+  const clean = agentTurnRequestSchema.parse({
+    ...turn,
+    messages: projectAgentHistory([oversized]),
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(clean.messages)), [
+    { id: 'oversized', role: 'assistant', createdAt, parts: [{ type: 'reasoning', text: '' }] },
+  ])
+  const malformed = assistant('malformed', 'opaque')
+  const part = malformed.parts[0]
+  assert.ok(part?.type === 'reasoning')
+  part.providerMetadata = {
+    ...part.providerMetadata,
+    source: 'a raw endpoint',
+  } as ReasoningProviderMetadata
+  assert.equal(agentTurnRequestSchema.safeParse({ ...turn, messages: [malformed] }).success, false)
 })
 
 it('keeps Lead, Evidence Worker and Report Writer languages aligned through the strict server wire', async () => {

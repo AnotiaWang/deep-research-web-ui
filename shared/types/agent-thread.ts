@@ -74,8 +74,39 @@ export interface ToolOutputSummary {
   toolResultPayload: Record<string, unknown>
 }
 
+type OpenRouterReasoningDetailFields = {
+  id?: string | null
+  format?: string | null
+  index?: number
+}
+
+export type OpenRouterReasoningDetail = OpenRouterReasoningDetailFields &
+  (
+    | { type: 'reasoning.text'; text?: string | null; signature?: string | null }
+    | { type: 'reasoning.summary'; summary: string }
+    | { type: 'reasoning.encrypted'; data: string }
+  )
+
+export type ReasoningProviderMetadata =
+  | {
+      type: 'responses'
+      source: string
+      items: {
+        itemId?: string
+        encryptedContent: string
+        summary: string
+        beforeToolCallId?: string
+      }[]
+    }
+  | { type: 'openrouter-chat'; source: string; details: OpenRouterReasoningDetail[] }
+
 export type AssistantMessagePart =
-  | { type: 'reasoning'; text: string; streaming?: boolean }
+  | {
+      type: 'reasoning'
+      text: string
+      streaming?: boolean
+      providerMetadata?: ReasoningProviderMetadata
+    }
   | { type: 'text'; markdown: string; interrupted?: boolean }
   | { type: 'plan'; goal?: string; steps: PlanStep[]; scopeVersion?: number }
   | {
@@ -304,6 +335,7 @@ export interface AgentTurnResult {
   finishReason?: string
   text: string
   reasoning: string
+  reasoningProviderMetadata?: ReasoningProviderMetadata
   toolCalls: AgentToolCall[]
   resolvedMode: 'tools' | 'json'
 }

@@ -24,6 +24,31 @@
       "apiKey": "API Key",
       "apiBase": "API Base URL",
       "model": "Model",
+      "protocol": {
+        "label": "API protocol",
+        "options": {
+          "auto": "Auto",
+          "chat-completions": "Chat Completions",
+          "responses": "Responses"
+        },
+        "autoHelp": "Auto currently selects {protocol}.",
+        "serverAutoHelp": "The server selects the protocol using its provider settings.",
+        "corsWarning": "The browser may block requests to the official OpenAI Responses API (CORS). Use Server Mode or a gateway that allows browser requests."
+      },
+      "modelsLoading": "Loading available models…",
+      "modelsErrors": {
+        "invalidBase": "Enter a valid HTTP or HTTPS API base, or enter the model ID manually.",
+        "auth": "The provider rejected the model list request. Check your API key and permissions, or enter the model ID manually.",
+        "http": "The provider could not list models. Check the API base or enter the model ID manually.",
+        "network": "Could not reach the model list. Check the connection and whether the provider allows browser requests (CORS), or enter the model ID manually.",
+        "invalidResponse": "The provider returned an unrecognized model list. Enter the model ID manually."
+      },
+      "modelHints": {
+        "contextLength": "Context window: {tokens} tokens",
+        "maxOutput": "Provider output limit: {tokens} tokens",
+        "reasoning": "Reasoning support reported"
+      },
+      "ollamaContextHelp": "To avoid truncation with a small context window (such as 4K), increase OLLAMA_CONTEXT_LENGTH on the Ollama server or set num_ctx in the Modelfile.",
       "contextSize": "Context Length",
       "contextSizeHelp": "The maximum number of tokens that will be sent to the model. Can't be bigger than the model's context length.",
       "maxOutputTokens": "Max Output Tokens",

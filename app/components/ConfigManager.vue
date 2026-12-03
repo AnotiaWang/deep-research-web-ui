@@ -1,20 +1,22 @@
 <script setup lang="ts">
-  import { isAiApiKeyRequired } from '~~/shared/utils/ai-model'
+  import {
+    isAiApiKeyRequired,
+    resolveAiProtocol,
+    supportsResponsesProtocol,
+  } from '~~/shared/utils/ai-model'
   import {
     DEFAULT_AI_MODEL,
     getAiModelSettings,
     parseAiReasoningEffort,
     parseAiTemperature,
   } from '~~/shared/utils/ai-model-settings'
-
-  interface OpenAICompatibleModel {
-    id: string
-    object: string
-  }
-  interface OpenAICompatibleModelsResponse {
-    object: string
-    data: OpenAICompatibleModel[]
-  }
+  import type { AiApiProtocol } from '~~/shared/types/config'
+  import {
+    getModelsUrl,
+    parseAiBaseUrl,
+    parseModelsResponse,
+    type ListedAiModel,
+  } from '~/utils/models-fetch'
 
   const {
     config,
@@ -22,14 +24,13 @@
     webSearchApiBase,
     showConfigManager: showModal,
   } = storeToRefs(useConfigStore())
-  const { t } = useI18n()
+  const { t, n } = useI18n()
   const runtimeConfig = useRuntimeConfig()
   const isServerMode = computed(() => runtimeConfig.public.serverMode)
 
   const loadingAiModels = ref(false)
-  const aiModelOptions = ref<string[]>([])
-  /** If loading AI models failed, use a plain input to improve UX */
-  const isLoadAiModelsFailed = ref(false)
+  const aiModels = ref<ListedAiModel[]>([])
+  const aiModelsError = ref<'invalidBase' | 'auth' | 'http' | 'network' | 'invalidResponse'>()
 
   const activeSections = ref(['0', '1'])
   const settingSections = computed(() => [
@@ -84,6 +85,8 @@
     },
     {
       label: 'Ollama',
+      help: 'settings.ai.ollamaContextHelp',
+      _help: t('settings.ai.ollamaContextHelp'),
       value: 'ollama',
     },
     {
@@ -176,6 +179,31 @@
     aiProviderOptions.value.find((o) => o.value === config.value.ai.provider),
   )
   const aiApiKeyRequired = computed(() => isAiApiKeyRequired(config.value.ai.provider))
+  const protocolValues: AiApiProtocol[] = ['auto', 'chat-completions', 'responses']
+  const aiProtocolOptions = computed(() =>
+    protocolValues.map((value) => ({ label: t(`settings.ai.protocol.options.${value}`), value })),
+  )
+  const aiProtocol = computed({
+    get: () => config.value.ai.protocol ?? 'auto',
+    set: (value: AiApiProtocol) => (config.value.ai.protocol = value),
+  })
+  const resolvedAiProtocol = computed(() =>
+    isServerMode.value ? undefined : resolveAiProtocol(config.value.ai),
+  )
+  const aiProtocolHelp = computed(() => {
+    if (aiProtocol.value !== 'auto') return
+    return resolvedAiProtocol.value
+      ? t('settings.ai.protocol.autoHelp', {
+          protocol: t(`settings.ai.protocol.options.${resolvedAiProtocol.value}`),
+        })
+      : t('settings.ai.protocol.serverAutoHelp')
+  })
+  const showResponsesCorsWarning = computed(
+    () =>
+      resolvedAiProtocol.value === 'responses' &&
+      (parseAiBaseUrl(aiApiBase.value)?.hostname === 'api.openai.com' ||
+        (config.value.ai.provider === 'openai-compatible' && !config.value.ai.apiBase?.trim())),
+  )
   const selectedAiModel = computed({
     get: () => config.value.ai.model,
     set: (value) => {
@@ -185,6 +213,31 @@
       }
       config.value.ai.model = value
     },
+  })
+  const aiModelOptions = computed(() => {
+    const ids = aiModels.value.map(({ id }) => id)
+    const current = selectedAiModel.value
+    if (ids.length && current && !ids.includes(current)) ids.unshift(current)
+    return ids
+  })
+  const openRouterModelHints = computed(() => {
+    if (config.value.ai.provider !== 'openrouter') return []
+    const model = aiModels.value.find(({ id }) => id === selectedAiModel.value)
+    if (!model) return []
+
+    const hints: string[] = []
+    if (model.contextLength) {
+      hints.push(t('settings.ai.modelHints.contextLength', { tokens: n(model.contextLength) }))
+    }
+    if (model.maxCompletionTokens) {
+      hints.push(t('settings.ai.modelHints.maxOutput', { tokens: n(model.maxCompletionTokens) }))
+    }
+    if (
+      model.supportedParameters?.some((key) => key === 'reasoning' || key === 'include_reasoning')
+    ) {
+      hints.push(t('settings.ai.modelHints.reasoning'))
+    }
+    return hints
   })
   const aiTemperature = computed({
     get: () => config.value.ai.temperature,
@@ -212,53 +265,40 @@
   )
 
   // Try to find available AI models based on selected provider
-  const debouncedListAiModels = useDebounceFn(async () => {
-    if (!aiApiBase.value || !aiApiBase.value.startsWith('http')) return
-
-    try {
-      loadingAiModels.value = true
-      const apiKey = config.value.ai.apiKey
-      const result = await $fetch<OpenAICompatibleModelsResponse>(`${aiApiBase.value}/models`, {
-        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
-      })
-      console.log(`Found ${result.data.length} AI models for provider ${config.value.ai.provider}`)
-      aiModelOptions.value = result.data.map((m) => m.id)
-      isLoadAiModelsFailed.value = false
-
-      if (aiModelOptions.value.length) {
-        // Auto-select the current model
-        if (config.value.ai.model && !aiModelOptions.value.includes(config.value.ai.model)) {
-          aiModelOptions.value.unshift(config.value.ai.model)
+  const debouncedListAiModels = useDebounceFn(
+    async (url: string, apiKey: string | undefined, signal: AbortSignal) => {
+      if (signal.aborted) return
+      try {
+        const response = await fetch(url, {
+          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+          signal,
+        })
+        if (signal.aborted) return
+        if (!response.ok) {
+          aiModelsError.value = response.status === 401 || response.status === 403 ? 'auth' : 'http'
+          return
         }
+
+        const models = parseModelsResponse(await response.json())
+        if (signal.aborted) return
+        if (models) aiModels.value = models
+        else aiModelsError.value = 'invalidResponse'
+      } catch (error) {
+        if (!signal.aborted) {
+          aiModelsError.value = error instanceof SyntaxError ? 'invalidResponse' : 'network'
+        }
+      } finally {
+        if (!signal.aborted) loadingAiModels.value = false
       }
-    } catch (error) {
-      console.error(`Fetch AI models failed`, error)
-      isLoadAiModelsFailed.value = true
-      aiModelOptions.value = []
-    } finally {
-      loadingAiModels.value = false
-    }
-  }, 500)
+    },
+    500,
+  )
 
   function createAndSelectAiModel(model: string) {
-    aiModelOptions.value.push(model)
+    if (!aiModelOptions.value.includes(model)) aiModels.value.push({ id: model })
     selectedAiModel.value = model
   }
 
-  // Automatically fetch AI models list
-  watch(
-    () => [
-      config.value.ai.provider,
-      config.value.ai.apiKey,
-      config.value.ai.apiBase,
-      showModal.value,
-    ],
-    () => {
-      if (!showModal.value || isServerMode.value) return
-      debouncedListAiModels()
-    },
-    { immediate: true },
-  )
   // Reset AI config when provider changed
   watch(
     () => config.value.ai.provider,
@@ -266,15 +306,42 @@
       if (isServerMode.value) return
       config.value.ai.apiKey = ''
       config.value.ai.apiBase = ''
+      config.value.ai.protocol = 'auto'
       config.value.ai.model =
         config.value.ai.provider === 'openai-compatible' ? DEFAULT_AI_MODEL : ''
       config.value.ai.contextSize = undefined
       config.value.ai.maxOutputTokens = undefined
       config.value.ai.reasoningEffort = undefined
       config.value.ai.temperature = undefined
-      aiModelOptions.value = []
-      isLoadAiModelsFailed.value = false
     },
+  )
+  // Invalidate the previous request immediately; debounce only the next fetch.
+  watch(
+    [
+      showModal,
+      isServerMode,
+      () => config.value.ai.provider,
+      () => config.value.ai.apiKey,
+      aiApiBase,
+    ],
+    ([open, serverMode, provider, apiKey, apiBase], _previous, onCleanup) => {
+      aiModels.value = []
+      aiModelsError.value = undefined
+      loadingAiModels.value = false
+      if (!open || serverMode) return
+
+      const url = getModelsUrl(apiBase, provider)
+      if (!url) {
+        aiModelsError.value = 'invalidBase'
+        return
+      }
+
+      const request = new AbortController()
+      onCleanup(() => request.abort())
+      loadingAiModels.value = true
+      void debouncedListAiModels(url, apiKey, request.signal)
+    },
+    { immediate: true },
   )
   // Reset web search config when provider changed
   watch(
@@ -357,17 +424,41 @@
                   :disabled="isServerMode"
                 />
               </UFormField>
+              <UFormField
+                v-if="supportsResponsesProtocol(config.ai.provider)"
+                :label="$t('settings.ai.protocol.label')"
+              >
+                <template v-if="aiProtocolHelp || showResponsesCorsWarning" #help>
+                  <p v-if="aiProtocolHelp">{{ aiProtocolHelp }}</p>
+                  <p v-if="showResponsesCorsWarning" class="text-warning">
+                    {{ $t('settings.ai.protocol.corsWarning') }}
+                  </p>
+                </template>
+                <USelect
+                  v-model="aiProtocol"
+                  class="w-full"
+                  :items="aiProtocolOptions"
+                  :disabled="isServerMode"
+                />
+              </UFormField>
               <UFormField :label="$t('settings.ai.model')" required>
+                <template v-if="!isServerMode" #help>
+                  <div aria-live="polite">
+                    <p v-if="loadingAiModels">{{ $t('settings.ai.modelsLoading') }}</p>
+                    <p v-else-if="aiModelsError" class="text-warning">
+                      {{ $t(`settings.ai.modelsErrors.${aiModelsError}`) }}
+                    </p>
+                    <p v-if="openRouterModelHints.length">{{ openRouterModelHints.join(' · ') }}</p>
+                  </div>
+                </template>
                 <UInputMenu
-                  v-if="aiModelOptions.length && !isLoadAiModelsFailed && !isServerMode"
+                  v-if="aiModelOptions.length && !isServerMode"
                   v-model="selectedAiModel"
                   class="w-full"
                   :items="aiModelOptions"
                   :placeholder="$t('settings.ai.model')"
-                  :loading="loadingAiModels"
                   create-item
                   @create="createAndSelectAiModel"
-                  :disabled="isServerMode"
                 />
                 <UInput
                   v-else
@@ -421,7 +512,7 @@
                   {{ $t('settings.ai.maxOutputTokensHelp') }}
                 </template>
                 <UInput
-                  v-model="config.ai.maxOutputTokens"
+                  v-model.optional="config.ai.maxOutputTokens"
                   class="w-26"
                   type="number"
                   :min="1"

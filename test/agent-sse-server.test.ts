@@ -4,9 +4,16 @@ import { Readable } from 'node:stream'
 import { it } from 'node:test'
 import { APICallError } from 'ai'
 import { MockLanguageModelV3 } from './helpers/mock-language-model.ts'
+import { mockResponsesStream } from './helpers/openai-responses-stream.ts'
 import type { H3Event } from 'h3'
 import { buildAgentBlackboardContext } from '~~/lib/agent/prompts'
 import { createResearchBlackboard } from '~~/lib/core/research-blackboard'
+import type {
+  AgentTurnResult,
+  AssistantThreadMessage,
+  ThreadMessage,
+} from '~~/shared/types/agent-thread'
+import { projectAgentHistory } from '~~/shared/utils/agent-api'
 import { createAgentSSEStream, createSSEWriter } from '../server/utils/sse.ts'
 
 const config = {
@@ -16,6 +23,7 @@ const config = {
   public: {
     serverMode: true,
     aiProvider: 'openai-compatible',
+    aiProtocol: '',
     aiModel: 'gpt-5',
     webSearchProvider: 'youcom',
     agentTurnTimeoutMs: 120_000,
@@ -241,7 +249,10 @@ it('sanitizes upstream and worker errors while preserving the core event types',
   )
   const turnEvents = await frames(await turnHandler(request(turn).event))
   assert.equal(turnEvents.at(-1).type, 'error')
-  assert.equal(turnEvents.at(-1).message, 'The AI provider rejected the request (HTTP 401).')
+  assert.equal(
+    turnEvents.at(-1).message,
+    'AI provider authentication failed. Check your API key (HTTP 401).',
+  )
   assert.doesNotMatch(JSON.stringify(turnEvents), /private-gateway|private-credential|\?key=/)
 
   const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
@@ -264,8 +275,120 @@ it('sanitizes upstream and worker errors while preserving the core event types',
     })
   const reportEvents = await frames(await toolHandler(request(writeReport).event))
   assert.deepEqual(reportEvents, [
-    { type: 'worker_error', message: 'The AI provider rejected the request (HTTP 403).' },
+    {
+      type: 'worker_error',
+      message: 'AI provider access denied. Check the key and model permissions (HTTP 403).',
+    },
   ])
+})
+
+it('round-trips encrypted Responses items and tool results through two stateless SSE requests', async (t) => {
+  config.public.aiProtocol = 'responses'
+  t.after(() => {
+    config.public.aiProtocol = ''
+  })
+  const requests: {
+    input: { type: string; call_id?: string; output?: string; encrypted_content?: string }[]
+    store: boolean
+    previous_response_id?: string
+  }[] = []
+  const args = JSON.stringify({
+    steps: [{ id: 'find', title: 'Find evidence', status: 'pending' }],
+  })
+  t.mock.method(globalThis, 'fetch', async (input: unknown, init: RequestInit) => {
+    assert.equal(String(input), `${config.aiApiBase}/responses`)
+    requests.push(JSON.parse(String(init.body)))
+    const model = config.public.aiModel
+    if (requests.length > 1)
+      return mockResponsesStream(model, { type: 'message', id: 'msg_final', text: 'Verified.' })
+    return mockResponsesStream(
+      model,
+      { type: 'reasoning', id: 'rs_one', encrypted_content: 'opaque-ciphertext-one' },
+      {
+        type: 'function_call',
+        id: 'fc_one',
+        call_id: 'call_one',
+        name: 'update_plan',
+        arguments: args,
+      },
+      { type: 'reasoning', id: 'rs_two', encrypted_content: 'opaque-ciphertext-two' },
+      {
+        type: 'function_call',
+        id: 'fc_two',
+        call_id: 'call_two',
+        name: 'update_plan',
+        arguments: args,
+      },
+    )
+  })
+  const firstFrames = await frames(await turnHandler(request(turn).event))
+  assert.doesNotMatch(JSON.stringify(firstFrames), /private-gateway|private-credential/)
+  const complete = firstFrames.at(-1)
+  assert.equal(complete?.type, 'turn-complete', JSON.stringify(firstFrames))
+  const result = complete.result as AgentTurnResult
+  const metadata = result.reasoningProviderMetadata
+  assert.equal(result.reasoning, '')
+  assert.ok(metadata?.type === 'responses')
+  assert.deepEqual(
+    metadata.items.map(({ beforeToolCallId }) => beforeToolCallId),
+    ['call_one', 'call_two'],
+  )
+  const assistant: AssistantThreadMessage = {
+    id: 'a1',
+    role: 'assistant',
+    createdAt: turn.messages[0]!.createdAt,
+    parts: [
+      { type: 'reasoning', text: '', providerMetadata: metadata },
+      ...result.toolCalls.map(({ callId, toolName, args }) => ({
+        type: 'tool_call' as const,
+        callId,
+        toolName,
+        input: args,
+        status: 'completed' as const,
+        outputSummary: { status: 'ok', message: 'Saved', toolResultPayload: { saved: true } },
+      })),
+    ],
+  }
+  const history = projectAgentHistory([...(turn.messages as ThreadMessage[]), assistant])
+  const secondFrames = await frames(
+    await turnHandler(request({ ...turn, messages: history }).event),
+  )
+  assert.equal(secondFrames.at(-1)?.result?.text, 'Verified.')
+  const second = requests[1]!
+  assert.equal(second.store, false)
+  assert.equal(second.previous_response_id, undefined)
+  const replay = second.input.filter(({ type }) =>
+    ['reasoning', 'function_call', 'function_call_output'].includes(type),
+  )
+  assert.deepEqual(
+    replay.map(({ type }: { type: string }) => type),
+    [
+      'reasoning',
+      'function_call',
+      'reasoning',
+      'function_call',
+      'function_call_output',
+      'function_call_output',
+    ],
+  )
+  assert.equal(replay[0].encrypted_content, 'opaque-ciphertext-one')
+  assert.equal(replay[2].encrypted_content, 'opaque-ciphertext-two')
+  assert.deepEqual(
+    replay.slice(-2).map(({ call_id, output }) => [call_id, JSON.parse(output!)]),
+    [
+      ['call_one', { saved: true }],
+      ['call_two', { saved: true }],
+    ],
+  )
+
+  const priorBase = config.aiApiBase
+  config.aiApiBase = 'https://other-gateway.example/v1'
+  try {
+    await frames(await turnHandler(request({ ...turn, messages: history }).event))
+    assert.ok(requests[2]!.input.every(({ type }: { type: string }) => type !== 'reasoning'))
+  } finally {
+    config.aiApiBase = priorBase
+  }
 })
 
 it('keeps native tool SSE frames stable and rejects an invalid tool input before forwarding it', async (t) => {

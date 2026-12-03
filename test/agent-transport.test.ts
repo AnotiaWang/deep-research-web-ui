@@ -14,6 +14,7 @@ import type {
   AgentTurnEvent,
   AssistantThreadMessage,
 } from '~~/shared/types/agent-thread'
+import type { ConfigAi } from '~~/shared/types/config'
 import { OperationTimeoutError } from '~~/shared/utils/abort'
 import { agentApiLimits } from '~~/shared/utils/agent-api'
 import { AccessDeniedError } from '~/composables/useAccessPassword'
@@ -28,8 +29,8 @@ import {
 } from './helpers/mock-language-model.ts'
 
 const aiConfig = {
-  provider: 'openai-compatible',
-  model: 'gpt-6.1-terra',
+  provider: 'deepseek',
+  model: 'deepseek-reasoner',
   maxOutputTokens: 512,
 } as const
 const request: AgentTurnRequest = {
@@ -107,6 +108,79 @@ it('streams ordinary replies and mixed multi-tool turns with native tool choice 
   assert.equal(duplicate.events.at(-1)?.type, 'error')
 })
 
+it('returns OpenRouter signed and encrypted reasoning intact on the next Chat request', async () => {
+  const details = [
+    {
+      type: 'reasoning.text',
+      id: 'signed',
+      index: 0,
+      format: 'anthropic-claude-v1',
+      text: 'Consider evidence.',
+      signature: 'opaque-provider-signature',
+    },
+    {
+      type: 'reasoning.encrypted',
+      id: 'encrypted',
+      index: 1,
+      format: 'anthropic-claude-v1',
+      data: 'opaque-provider-ciphertext',
+    },
+  ]
+  const requests: { messages: { role: string; reasoning_details?: unknown }[] }[] = []
+  const model = 'anthropic/claude-sonnet-4-6'
+  const config: ConfigAi = {
+    provider: 'openrouter',
+    model,
+    apiKey: 'test-key',
+    async fetch(_input, init) {
+      requests.push(JSON.parse(String(init?.body)))
+      const chunks = [
+        ...(requests.length === 1
+          ? [{ delta: { reasoning_details: details }, finish_reason: null }]
+          : []),
+        { delta: { content: 'Verified.' }, finish_reason: null },
+        { delta: {}, finish_reason: 'stop' },
+      ].map(
+        (choice) =>
+          `data: ${JSON.stringify({
+            id: 'test',
+            created: 1,
+            model,
+            choices: [{ index: 0, ...choice }],
+          })}\n\n`,
+      )
+      return new Response(chunks.join('') + 'data: [DONE]\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    },
+  }
+  const first = await Array.fromAsync(runAgentTurnLocal(request, config))
+  const done = first.at(-1)
+  assert.ok(done?.type === 'turn-complete', JSON.stringify(first))
+  const metadata = done.result.reasoningProviderMetadata
+  assert.ok(metadata?.type === 'openrouter-chat')
+  assert.deepEqual(metadata.details, details)
+  const assistant: AssistantThreadMessage = {
+    id: 'router-turn',
+    role: 'assistant',
+    createdAt: request.messages[0]!.createdAt,
+    parts: [
+      { type: 'reasoning', text: done.result.reasoning, providerMetadata: metadata },
+      { type: 'text', markdown: done.result.text },
+    ],
+  }
+  const second = { ...request, messages: [...request.messages, assistant] }
+  await Array.fromAsync(runAgentTurnLocal(second, config))
+  assert.deepEqual(
+    requests[1]?.messages.find(({ role }) => role === 'assistant')?.reasoning_details,
+    details,
+  )
+  await Array.fromAsync(
+    runAgentTurnLocal(second, { ...config, model: 'anthropic/claude-opus-4-6' }),
+  )
+  assert.ok(requests[2]?.messages.every(({ reasoning_details }) => reasoning_details === undefined))
+})
+
 it('rejects invalid tool calls before forwarding them or falling back', async () => {
   for (const call of [
     writeCall('malformed', '{'),
@@ -163,7 +237,45 @@ it('tries native tools for compatible chat families while preserving explicit mo
   ]) {
     assert.equal(resolveOrchestratorMode({ provider: 'openai-compatible', model }), 'json', model)
   }
-  assert.equal(resolveOrchestratorMode({ provider: 'ollama', model: 'qwen3' }), 'json')
+  assert.equal(resolveOrchestratorMode({ provider: 'ollama', model: 'qwen3' }), 'tools')
+  assert.equal(
+    resolveOrchestratorMode({ provider: 'ollama', model: 'a-private-model:latest' }),
+    'tools',
+  )
+  for (const provider of [
+    '302-ai',
+    'openrouter',
+    'requesty',
+    'litellm',
+    'openai-compatible',
+  ] as const) {
+    for (const model of [
+      'openai/gpt-4o',
+      'deepseek/deepseek-v4-pro',
+      'qwen/qwen3.5',
+      'zai-org/glm-5.2',
+      'moonshotai/kimi-k2.7',
+      'x-ai/grok-4.1',
+      'meta-llama/llama-3.3-70b-instruct',
+      'mistralai/mistral-small-3.2',
+    ])
+      assert.equal(resolveOrchestratorMode({ provider, model }), 'tools', `${provider}: ${model}`)
+  }
+  assert.equal(
+    resolveOrchestratorMode({ provider: 'siliconflow', model: 'vendor/unknown-instruct' }),
+    'tools',
+  )
+  assert.equal(
+    resolveOrchestratorMode({
+      provider: 'siliconflow',
+      model: 'deepseek/deepseek-r1-distill-qwen',
+    }),
+    'json',
+  )
+  assert.equal(
+    resolveOrchestratorMode({ provider: 'siliconflow', model: 'qwen/Qwen3-Base' }),
+    'json',
+  )
   assert.equal(resolveOrchestratorMode(aiConfig, 'json'), 'json')
   assert.equal(resolveOrchestratorMode({ provider: 'ollama', model: 'qwen3' }, 'tools'), 'tools')
 })
@@ -277,7 +389,7 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
   ]
   const projection = {
     messages,
-    isDeepSeek: true,
+    reasoningReplay: 'tool-turn' as const,
     dynamicContext: '<workspace_state>',
     maxHistoryTokens: 1,
   }
@@ -287,10 +399,10 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
     .filter((message) => message.role === 'tool')
     .flatMap(({ content }) => content)
     .filter(({ type }) => type === 'tool-result')
-  assert.equal(
-    assistants[0]?.providerOptions?.openaiCompatible?.reasoning_content,
-    'Reasoning to carry forward.',
-  )
+  assert.deepEqual(assistants[0]?.content[0], {
+    type: 'reasoning',
+    text: 'Reasoning to carry forward.',
+  })
   assert.deepEqual(
     results.map(({ toolCallId }) => toolCallId),
     ['call-1', 'call-2', 'call-3'],
@@ -314,10 +426,11 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
   assert.ok(!JSON.stringify(messages).includes('JSON required'))
   const model = await turn({ mode: 'tools', messages }, [...text('Resumed.'), finish()])
   const deepSeekHistory = model.requests[0]?.prompt.find(({ role }) => role === 'assistant')
-  assert.equal(
-    deepSeekHistory?.providerOptions?.openaiCompatible?.reasoning_content,
-    'Reasoning to carry forward.',
-  )
+  assert.deepEqual(deepSeekHistory?.content[0], {
+    type: 'reasoning',
+    text: 'Reasoning to carry forward.',
+    providerOptions: undefined,
+  })
 })
 
 it('includes empty DeepSeek reasoning for synthetic tool calls in the latest user turn', async () => {
@@ -343,8 +456,8 @@ it('includes empty DeepSeek reasoning for synthetic tool calls in the latest use
     [...text('Resumed.'), finish()],
   )
   const assistants = requests[0]?.prompt.filter(({ role }) => role === 'assistant')
-  assert.equal(assistants?.[0]?.providerOptions?.openaiCompatible?.reasoning_content, undefined)
-  assert.equal(assistants?.[1]?.providerOptions?.openaiCompatible?.reasoning_content, '')
+  assert.equal(assistants?.[0]?.content[0]?.type, 'tool-call')
+  assert.equal(assistants?.[1]?.content[0]?.type, 'reasoning')
 })
 
 it('sends plain text history in native mode if the request has no available tools', async () => {

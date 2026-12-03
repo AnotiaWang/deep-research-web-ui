@@ -149,7 +149,7 @@ describe('parseStreamingJson', () => {
     }
     const events = parseStreamingJson(chunks(), schema, () => true)
     const event = (await events.next()).value as { type: string; message: string }
-    assert.equal(event.message, 'The AI provider rejected the request (HTTP 401).')
+    assert.equal(event.message, 'AI provider authentication failed. Check your API key (HTTP 401).')
     await events.return()
   })
 

@@ -210,7 +210,6 @@ it('repairs every dangling tool call as a paired interrupted tool result without
     messages: stopped.messages,
     mode: 'tools',
     dynamicContext: '',
-    isDeepSeek: false,
   })
   const results = projected
     .findLast((message) => message.role === 'tool')

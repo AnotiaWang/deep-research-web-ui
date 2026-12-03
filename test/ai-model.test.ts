@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { describe, it } from 'node:test'
-import { LoadAPIKeyError, streamText, type ModelMessage } from 'ai'
+import { LoadAPIKeyError, Output, streamText, tool, type ModelMessage } from 'ai'
+import { z } from 'zod'
 import { buildAgentBlackboardContext } from '../lib/agent/prompts.ts'
 import { buildCoreMessagesFromThread, runAgentTurnLocal } from '../lib/agent/transport.ts'
 import { createResearchBlackboard } from '../lib/core/research-blackboard.ts'
@@ -12,8 +13,16 @@ import {
   getApiBase,
   getLanguageModel,
   isAiApiKeyRequired,
+  parseAiProtocol,
+  resolveAiProtocol,
+  supportsResponsesProtocol,
 } from '../shared/utils/ai-model.ts'
-import { DEFAULT_AI_MODEL, parseAiTemperature } from '../shared/utils/ai-model-settings.ts'
+import {
+  DEFAULT_AI_MODEL,
+  getAiModelSettings,
+  parseAiTemperature,
+} from '../shared/utils/ai-model-settings.ts'
+import { mockResponsesStream } from './helpers/openai-responses-stream.ts'
 
 it('resolves Zod 4 in the AI SDK, its adapters, and current consumers', () => {
   const require = createRequire(import.meta.url)
@@ -65,6 +74,147 @@ describe('getApiBase', () => {
       'https://litellm.example.com/v1',
     )
   })
+})
+
+it('opts into Responses only for current official models or explicitly supported providers', () => {
+  const defaultConfig = { provider: 'openai-compatible', model: 'gpt-6-luna' } as const
+  for (const value of [undefined, '', 'invalid', false, 'auto'])
+    assert.equal(parseAiProtocol(value), 'auto')
+  assert.equal(parseAiProtocol('responses'), 'responses')
+  assert.equal(parseAiProtocol('chat-completions'), 'chat-completions')
+  for (const model of [
+    'o3-pro',
+    'o3-pro-2025-06-10',
+    'gpt-5-mini',
+    'gpt-6.1-terra',
+    'codex-mini-latest',
+  ]) {
+    for (const apiBase of [undefined, '', 'https://api.openai.com', 'https://api.openai.com/v1/'])
+      assert.equal(resolveAiProtocol({ ...defaultConfig, model, apiBase }), 'responses')
+  }
+  for (const apiBase of [
+    'https://api.openai.com.example/v1',
+    'https://proxy.example/api.openai.com/v1',
+    'https://api.openai.com@proxy.example/v1',
+    'https://user@api.openai.com/v1',
+    'http://api.openai.com/v1',
+    'https://api.openai.com:3000/v1',
+    'not a URL',
+  ])
+    assert.equal(resolveAiProtocol({ ...defaultConfig, apiBase }), 'chat-completions')
+  for (const model of ['gpt-4o', 'o3-mini', 'openai/gpt-6-luna', 'gpt-60', 'codexical']) {
+    assert.equal(resolveAiProtocol({ ...defaultConfig, model }), 'chat-completions')
+  }
+  for (const [provider, supported] of [
+    ['openai-compatible', true],
+    ['litellm', true],
+    ['302-ai', true],
+    ['requesty', true],
+    ['openrouter', true],
+    ['siliconflow', false],
+    ['deepseek', false],
+    ['ollama', false],
+  ] as const) {
+    const config = { ...defaultConfig, provider, apiBase: 'https://gateway.example/v1' }
+    assert.equal(supportsResponsesProtocol(provider), supported)
+    assert.equal(resolveAiProtocol(config), 'chat-completions')
+    assert.equal(resolveAiProtocol({ ...config, protocol: 'chat-completions' }), 'chat-completions')
+    assert.equal(
+      resolveAiProtocol({ ...config, protocol: 'responses' }),
+      supported ? 'responses' : 'chat-completions',
+    )
+  }
+})
+
+it('sends the stateless Responses request, attribution and non-strict schema for each adapter', async (t) => {
+  const originalKey = process.env.OPENAI_API_KEY
+  process.env.OPENAI_API_KEY = 'not-for-litellm'
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = originalKey
+  })
+  for (const [provider, model, apiBase, endpoint] of [
+    [
+      'openai-compatible',
+      'gpt-6-luna',
+      'https://api.openai.com/',
+      'https://api.openai.com/v1/responses',
+    ],
+    ['litellm', 'gpt-5-mini', undefined, 'http://localhost:4000/v1/responses'],
+    ['302-ai', 'codex-mini-latest', undefined, 'https://api.302.ai/v1/responses'],
+    [
+      'requesty',
+      'openai-responses/gpt-5-mini',
+      undefined,
+      'https://router.requesty.ai/v1/responses',
+    ],
+    [
+      'openrouter',
+      'openai/gpt-5-mini',
+      'https://test-gateway.example/api/v1/',
+      'https://test-gateway.example/api/v1/responses',
+    ],
+  ] as const) {
+    const result = streamText({
+      model: getLanguageModel({
+        provider,
+        model,
+        apiBase,
+        protocol: 'responses',
+        reasoningEffort: 'high',
+        apiKey: provider === 'litellm' ? undefined : 'provider-credential',
+        fetch: async (input, init) => {
+          assert.equal(String(input), endpoint)
+          const headers = new Headers(init?.headers)
+          assert.equal(
+            headers.get('Authorization'),
+            provider === 'litellm' ? null : 'Bearer provider-credential',
+          )
+          const attributed = provider === 'requesty' || provider === 'openrouter'
+          assert.equal(
+            headers.get('HTTP-Referer'),
+            attributed ? 'https://deep-research.ataw.top' : null,
+          )
+          assert.equal(headers.get('X-Title'), attributed ? 'DeepFolio' : null)
+          assert.equal(
+            headers.get('X-OpenRouter-Title'),
+            provider === 'openrouter' ? 'DeepFolio' : null,
+          )
+          const body = JSON.parse(String(init?.body))
+          assert.equal(body.model, model)
+          assert.equal(body.store, false)
+          assert.deepEqual(body.include, ['reasoning.encrypted_content'])
+          assert.deepEqual(body.reasoning, { effort: 'high', summary: 'auto' })
+          assert.equal(body.max_output_tokens, 900)
+          assert.equal(body.tools[0].strict, false)
+          assert.equal(body.text.format.strict, false)
+          for (const forbidden of [
+            'messages',
+            'max_tokens',
+            'max_completion_tokens',
+            'previous_response_id',
+            'conversation',
+          ])
+            assert.ok(!(forbidden in body), forbidden)
+          assert.ok(body.input.every(({ type }: { type: string }) => type !== 'item_reference'))
+          return mockResponsesStream(model, {
+            type: 'message',
+            id: 'msg_answer',
+            text: '{"answer":"Done"}',
+          })
+        },
+      }),
+      prompt: 'Answer',
+      maxOutputTokens: 900,
+      tools: { lookup: tool({ inputSchema: z.object({ query: z.string().optional() }) }) },
+      output: Output.object({ schema: z.object({ answer: z.string() }) }),
+      providerOptions: {
+        openai: { store: true, previousResponseId: 'resp_old', conversation: 'conv_old' },
+      },
+    })
+    for await (const part of result.fullStream) if (part.type === 'error') throw part.error
+    assert.deepEqual(await result.output, { answer: 'Done' })
+  }
 })
 
 describe('isAiApiKeyRequired', () => {
@@ -180,7 +330,7 @@ describe('agent turn streaming through AI SDK providers', () => {
             const body = JSON.parse(String(init?.body))
             assert.equal(body.model, model)
             assert.equal(body.stream, true)
-            if (provider === 'openrouter') assert.equal(body.include_reasoning, true)
+            if (provider === 'openrouter') assert.equal(body.include_reasoning, undefined)
             return new Response(
               [
                 chunk({ role: 'assistant' }),
@@ -245,20 +395,33 @@ function mockCompletion(model: string) {
 
 async function captureModelRequests(
   config: ConfigAi,
-  options?: { retry?: boolean; cap?: number; topP?: number; messages?: ModelMessage[] },
+  options?: {
+    retry?: boolean
+    cap?: number
+    topP?: number
+    messages?: ModelMessage[]
+    tools?: boolean
+  },
 ) {
   const requests: Record<string, unknown>[] = []
   const apiKey = config.apiKey ?? (isAiApiKeyRequired(config.provider) ? 'test-key' : undefined)
   const result = streamText({
     model: getLanguageModel({
       ...config,
+      protocol: config.protocol ?? 'chat-completions',
       apiKey,
       fetch: async (input, init) => {
         assert.equal(String(input), `${getApiBase(config).replace(/\/$/, '')}/chat/completions`)
-        assert.equal(
-          new Headers(init?.headers).get('authorization'),
-          apiKey ? `Bearer ${apiKey}` : null,
-        )
+        const headers = new Headers(init?.headers)
+        assert.equal(headers.get('authorization'), apiKey ? `Bearer ${apiKey}` : null)
+        if (config.provider === 'openrouter' || config.provider === 'requesty') {
+          assert.equal(headers.get('HTTP-Referer'), 'https://deep-research.ataw.top')
+          assert.equal(headers.get('X-Title'), 'DeepFolio')
+          assert.equal(
+            headers.get('X-OpenRouter-Title'),
+            config.provider === 'openrouter' ? 'DeepFolio' : null,
+          )
+        }
         requests.push(JSON.parse(String(init?.body)))
         if (options?.retry && requests.length === 1) {
           return Response.json(
@@ -273,6 +436,7 @@ async function captureModelRequests(
     ...(options?.messages ? { messages: options.messages } : { prompt: 'Test' }),
     maxOutputTokens: options?.cap,
     topP: options?.topP,
+    ...(options?.tools && { tools: { write_report: tool({ inputSchema: z.object({}) }) } }),
   })
   let text = ''
   for await (const part of result.fullStream) {
@@ -299,7 +463,7 @@ describe('model request settings', () => {
     },
     {
       config: { provider: 'requesty', model: 'openai/gpt-6-luna', reasoningEffort: 'max' },
-      expected: { reasoning_effort: 'max', max_completion_tokens: 4_096 },
+      expected: { reasoning_effort: 'max', max_tokens: 4_096 },
     },
     {
       config: { provider: '302-ai', model: 'gpt-6-luna', reasoningEffort: 'low' },
@@ -338,7 +502,7 @@ describe('model request settings', () => {
       assert.equal(model, config.model)
       assert.equal(stream, true)
       assert.ok(Array.isArray(messages) && messages.length === 2)
-      assert.equal(messages[0].role, config.provider === 'requesty' ? 'developer' : 'system')
+      assert.equal(messages[0].role, 'system')
       assert.deepEqual(options, expected)
     })
   }
@@ -400,6 +564,65 @@ describe('model request settings', () => {
     assert.equal(request?.temperature, undefined)
     assert.equal(request?.top_p, undefined)
     assert.equal((request?.messages as { role: string }[])[0]?.role, 'developer')
+  })
+
+  it('only applies legacy Chat role, token and sampling rules to the matching bare model IDs', async () => {
+    for (const model of [
+      'openai/gpt-4o-mini',
+      'openai/gpt-4.1',
+      'openai/gpt-6-luna',
+      'other-model',
+    ]) {
+      const [body] = await captureModelRequests(
+        { provider: 'openai-compatible', model, temperature: 0.35 },
+        { cap: 500, topP: 0.9 },
+      )
+      assert.equal(body?.temperature, 0.35, model)
+      assert.equal(body.top_p, 0.9, model)
+      assert.equal(body.max_tokens, 500, model)
+      assert.equal(body.max_completion_tokens, undefined, model)
+      assert.equal(body.messages[0].role, 'system', model)
+    }
+    const [body] = await captureModelRequests(
+      { provider: 'openai-compatible', model: 'o4-mini', temperature: 0.35 },
+      { cap: 500, topP: 0.9 },
+    )
+    assert.equal(body?.temperature, undefined)
+    assert.equal(body.top_p, undefined)
+    assert.equal(body.max_completion_tokens, 500)
+    assert.equal(body.messages[0].role, 'developer')
+  })
+
+  it('sends SiliconFlow thinking switches separately from the documented numeric effort models', async () => {
+    for (const [model, effort, enableThinking, reasoningEffort] of [
+      ['deepseek-ai/DeepSeek-V4-Flash', 'none', false, undefined],
+      ['Pro/zai-org/GLM-5.2', 'low', true, 'high'],
+      ['Pro/zai-org/GLM-5.2', 'xhigh', true, 'max'],
+      ['Qwen/Qwen3-30B-A3B-Thinking-2507', 'medium', true, undefined],
+      ['moonshotai/Kimi-K2.7-Code', 'none', false, undefined],
+      ['Qwen/Qwen3-30B-A3B-Base', 'high', undefined, undefined],
+    ] as const) {
+      const [body] = await captureModelRequests({
+        provider: 'siliconflow',
+        model,
+        reasoningEffort: effort,
+      })
+      assert.equal(body?.enable_thinking, enableThinking, model)
+      assert.equal(body?.reasoning_effort, reasoningEffort, model)
+    }
+    for (const model of [
+      'anthropic/claude-sonnet-4-6',
+      'google/gemini-3-pro',
+      'Qwen/Qwen3-32B',
+      'deepseek-reasoner',
+    ]) {
+      const [body] = await captureModelRequests({
+        provider: '302-ai',
+        model,
+        reasoningEffort: 'high',
+      })
+      assert.equal(body?.reasoning_effort, 'high', model)
+    }
   })
 
   it('omits unset temperature on a gateway model alias and disables reasoning', async () => {
@@ -465,6 +688,16 @@ describe('model request settings', () => {
     const history: ThreadMessage[] = [
       { id: 'user', role: 'user', kind: 'initial', content: 'Find evidence', createdAt },
       {
+        id: 'previous',
+        role: 'assistant',
+        createdAt,
+        parts: [
+          { type: 'reasoning', text: 'Prior reasoning without a call.' },
+          { type: 'text', markdown: 'Prior answer.' },
+        ],
+      },
+      { id: 'followup', role: 'user', kind: 'followup', content: 'Verify it', createdAt },
+      {
         id: 'assistant',
         role: 'assistant',
         createdAt,
@@ -513,14 +746,14 @@ describe('model request settings', () => {
       { provider: 'deepseek', model: 'deepseek-v4-pro', temperature: 0.25 },
       { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
     ] as const) {
-      const isDeepSeek = config.model.toLowerCase().includes('deepseek')
+      const { reasoningReplay } = getAiModelSettings(config)
       const messages = buildCoreMessagesFromThread({
         messages: history,
-        isDeepSeek,
+        reasoningReplay,
         mode: 'tools',
         dynamicContext: '',
       })
-      const [body] = await captureModelRequests(config, { messages })
+      const [body] = await captureModelRequests(config, { messages, tools: true })
       assert.ok(Array.isArray(body?.messages))
       const toolResults = body.messages.filter(({ role }) => role === 'tool')
       assert.deepEqual(
@@ -530,13 +763,23 @@ describe('model request settings', () => {
       assert.equal(toolResults[1].content, JSON.stringify(JSON.stringify({ value: 'A "quote"' })))
       assert.equal(JSON.parse(JSON.parse(toolResults[0].content)).status, 'interrupted')
       const assistants = body.messages.filter(({ role }) => role === 'assistant')
-      assert.equal(assistants[0].tool_calls[0].function.arguments, '{}')
+      assert.equal(assistants[1].tool_calls[0].function.arguments, '{}')
       assert.equal(
         assistants[0].reasoning_content,
-        isDeepSeek ? 'Inspect the evidence.' : undefined,
+        reasoningReplay === 'all' ? 'Prior reasoning without a call.' : undefined,
       )
-      assert.equal(assistants[1].reasoning_content, isDeepSeek ? '' : undefined)
+      assert.equal(
+        assistants[1].reasoning_content,
+        reasoningReplay ? 'Inspect the evidence.' : undefined,
+      )
+      assert.equal(assistants[2].reasoning_content, reasoningReplay ? '' : undefined)
       if ('temperature' in config) assert.equal(body.temperature, config.temperature)
+      const [withoutTools] = await captureModelRequests(config, { messages })
+      assert.ok(
+        withoutTools?.messages.every(
+          (message: Record<string, unknown>) => !('reasoning_content' in message),
+        ),
+      )
     }
   })
 

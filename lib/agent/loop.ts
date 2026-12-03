@@ -332,8 +332,17 @@ export function createAgentLoop(
       } as const
     }
     assistant.parts = [
-      ...(result.reasoning
-        ? [{ type: 'reasoning' as const, text: result.reasoning, streaming: false }]
+      ...(result.reasoning || result.reasoningProviderMetadata
+        ? [
+            {
+              type: 'reasoning' as const,
+              text: result.reasoning,
+              streaming: false,
+              ...(result.reasoningProviderMetadata && {
+                providerMetadata: result.reasoningProviderMetadata,
+              }),
+            },
+          ]
         : []),
       ...(result.text.trim() ? [{ type: 'text' as const, markdown: result.text }] : []),
       ...result.toolCalls.map(({ callId, toolName, args }) => ({

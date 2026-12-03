@@ -1,4 +1,5 @@
 import { createDeepSeek } from '@ai-sdk/deepseek'
+import { createOpenAI, type OpenAILanguageModelResponsesOptions } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createOpenRouter } from '@openrouter/ai-sdk-provider'
 import {
@@ -8,8 +9,13 @@ import {
   type LanguageModelMiddleware,
 } from 'ai'
 import { createModelRetryMiddleware } from '~~/lib/ai/model-retry'
-import type { ConfigAi, ConfigAiProvider } from '../types/config'
-import { getAiModelSettings, parseAiTemperature } from '~~/shared/utils/ai-model-settings'
+import type { AiApiProtocol, AiReasoningEffort, ConfigAi, ConfigAiProvider } from '../types/config'
+import {
+  getAiModelSettings,
+  getOpenAiModelId,
+  getSiliconFlowThinkingSettings,
+  parseAiTemperature,
+} from '~~/shared/utils/ai-model-settings'
 
 // Record keyed by the union so adding a provider without listing it here fails typecheck
 const AI_PROVIDERS: Record<ConfigAiProvider, true> = {
@@ -45,6 +51,51 @@ export function isAiApiKeyRequired(provider: ConfigAiProvider) {
   return provider !== 'ollama' && provider !== 'litellm'
 }
 
+const OPENAI_API_BASE = 'https://api.openai.com/v1'
+
+export function parseAiProtocol(value: unknown): AiApiProtocol {
+  return value === 'responses' || value === 'chat-completions' ? value : 'auto'
+}
+
+export function supportsResponsesProtocol(provider: ConfigAiProvider): boolean {
+  return (
+    provider === 'openai-compatible' ||
+    provider === 'litellm' ||
+    provider === '302-ai' ||
+    provider === 'requesty' ||
+    provider === 'openrouter'
+  )
+}
+
+function isOfficialOpenAiBase(apiBase: string | undefined): boolean {
+  if (!apiBase?.trim()) return true
+  const url = URL.parse(apiBase)
+  return Boolean(
+    url &&
+    url.origin === 'https://api.openai.com' &&
+    /^\/(?:v1\/?)?$/.test(url.pathname) &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash,
+  )
+}
+
+export function resolveAiProtocol(
+  config: Pick<ConfigAi, 'provider' | 'protocol' | 'apiBase' | 'model'>,
+): 'chat-completions' | 'responses' {
+  const protocol = parseAiProtocol(config.protocol)
+  if (protocol === 'responses' && supportsResponsesProtocol(config.provider)) return 'responses'
+  if (
+    protocol === 'auto' &&
+    config.provider === 'openai-compatible' &&
+    isOfficialOpenAiBase(config.apiBase) &&
+    /^(?:o3-pro(?:-|$)|gpt-[56](?:[.-]|$)|codex(?:-|$))/.test(config.model)
+  )
+    return 'responses'
+  return 'chat-completions'
+}
+
 export const DEFAULT_AI_CONTEXT_SIZE = 256_000
 
 /** The configured output cap, or `undefined` to use the provider default. */
@@ -59,6 +110,108 @@ interface ChatRequestMessage {
   content?: unknown
   tool_calls?: unknown[]
   reasoning_content?: string
+}
+
+interface ChatRequestBody {
+  messages: ChatRequestMessage[]
+  tools?: unknown[]
+  stream_options?: unknown
+}
+
+function applyChatReasoningReplay(
+  { messages, tools }: ChatRequestBody,
+  replay: NonNullable<ReturnType<typeof getAiModelSettings>['reasoningReplay']>,
+) {
+  const lastUserIndex = messages.findLastIndex(({ role }) => role === 'user')
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== 'assistant') continue
+    const keep =
+      tools?.length &&
+      (replay === 'all' ||
+        (message.tool_calls?.length && (replay === 'tool-calls' || index > lastUserIndex)))
+    if (keep) {
+      if (replay !== 'tool-calls') message.reasoning_content ??= ''
+    } else {
+      delete message.reasoning_content
+    }
+  }
+}
+
+function getAttributionHeaders(provider: ConfigAiProvider) {
+  if (provider !== 'openrouter' && provider !== 'requesty') return undefined
+  return {
+    'HTTP-Referer': 'https://deep-research.ataw.top',
+    'X-Title': 'DeepFolio',
+    ...(provider === 'openrouter' && { 'X-OpenRouter-Title': 'DeepFolio' }),
+  }
+}
+
+function getProviderApiKey(config: ConfigAi, env: string): string | undefined {
+  return config.apiKey ?? (typeof process === 'undefined' ? undefined : process.env[env])
+}
+
+function getResponsesModel(
+  config: ConfigAi,
+  effort: AiReasoningEffort | undefined,
+  temperature: number | undefined,
+) {
+  const anonymous = !config.apiKey && !isAiApiKeyRequired(config.provider)
+  const env = config.provider === 'openrouter' ? 'OPENROUTER_API_KEY' : 'OPENAI_API_KEY'
+  const apiKey = anonymous ? '' : getProviderApiKey(config, env)
+  const modelId = getOpenAiModelId(config.model)
+  // The SDK recognises bare GPT and o-series IDs but not gateway prefixes or bare Codex IDs.
+  const forceReasoning =
+    /^codex(?:-|$)/.test(modelId) ||
+    (modelId !== config.model &&
+      /^(?:o[134](?:-|$)|gpt-[56](?:[.-]|$))/.test(modelId) &&
+      !/^gpt-5-chat(?:-|$)/.test(modelId))
+  const model = createOpenAI({
+    baseURL: getResponsesBase(config),
+    apiKey,
+    headers: getAttributionHeaders(config.provider),
+    fetch: anonymous
+      ? (input, init) => {
+          const headers = new Headers(init?.headers)
+          headers.delete('Authorization')
+          return (config.fetch ?? globalThis.fetch)(input, { ...init, headers })
+        }
+      : config.fetch,
+  }).responses(config.model)
+  return wrapLanguageModel({
+    model,
+    middleware: [
+      {
+        specificationVersion: 'v3',
+        async transformParams({ params }) {
+          if (apiKey === undefined) {
+            throw new LoadAPIKeyError({
+              message: `The AI provider API key is missing. Configure an API key or set ${env}.`,
+            })
+          }
+          const options: OpenAILanguageModelResponsesOptions = {
+            store: false,
+            include: ['reasoning.encrypted_content'],
+            reasoningSummary: 'auto',
+            strictJsonSchema: false,
+            ...(effort && { reasoningEffort: effort }),
+            ...(forceReasoning && { forceReasoning: true }),
+          }
+          return {
+            ...params,
+            temperature,
+            tools: params.tools?.map((tool) =>
+              tool.type === 'function' ? { ...tool, strict: false } : tool,
+            ),
+            providerOptions: {
+              ...params.providerOptions,
+              openai: options,
+            },
+          }
+        },
+      },
+      createModelRetryMiddleware(),
+    ],
+  })
 }
 
 const openRouterCompletionStreamMiddleware: LanguageModelMiddleware = {
@@ -96,6 +249,9 @@ export function getLanguageModel(config: ConfigAi) {
   const settings = getAiModelSettings(config)
   const effort = settings.efforts.find((value) => value === config.reasoningEffort)
   const temperature = parseAiTemperature(config.temperature)
+  if (resolveAiProtocol(config) === 'responses')
+    return getResponsesModel(config, effort, temperature)
+
   const useAnonymousAccess = !config.apiKey && !isAiApiKeyRequired(config.provider)
   const isNativeDeepSeek = config.provider === 'deepseek'
   const isOpenRouter = config.provider === 'openrouter'
@@ -103,12 +259,10 @@ export function getLanguageModel(config: ConfigAi) {
     config.provider === 'siliconflow' || config.model.toLowerCase().includes('deepseek')
   const compatName = usesDeepSeekChat ? 'deepseek' : 'openai'
   const keyEnv = usesDeepSeekChat ? 'DEEPSEEK_API_KEY' : 'OPENAI_API_KEY'
-  const compatibleKey = useAnonymousAccess
-    ? undefined
-    : (config.apiKey ?? (typeof process === 'undefined' ? undefined : process.env[keyEnv]))
+  const compatibleKey = useAnonymousAccess ? undefined : getProviderApiKey(config, keyEnv)
   // Preserve the v4 OpenAI Chat handling of model IDs sent through these gateways.
   const legacyReasoningModel =
-    !usesDeepSeekChat && (config.model.startsWith('o') || config.model.startsWith('gpt-5'))
+    !usesDeepSeekChat && /^(?:o[134](?:-|$)|gpt-5(?:[.-]|$))/.test(config.model)
   const legacyNoSystemMessage = [
     'o1-mini',
     'o1-mini-2024-09-12',
@@ -119,14 +273,13 @@ export function getLanguageModel(config: ConfigAi) {
     baseURL: getApiBase(config),
     apiKey: config.apiKey,
     fetch: config.fetch,
+    headers: getAttributionHeaders(config.provider),
   }
   let model: ReturnType<typeof wrapLanguageModel>
 
   if (isOpenRouter) {
     const openRouter = createOpenRouter(options)
-    const routerSettings = effort
-      ? { extraBody: { reasoning: { effort } } }
-      : { includeReasoning: true }
+    const routerSettings = effort ? { extraBody: { reasoning: { effort } } } : undefined
     // OpenRouter keeps its existing exact instruct-model Completions exception.
     model =
       config.model === 'openai/gpt-3.5-turbo-instruct'
@@ -141,19 +294,9 @@ export function getLanguageModel(config: ConfigAi) {
       fetch(input, init) {
         // DeepSeek v2 supplies usage options and strips sampling in thinking mode.
         // Keep the prior request fields, including the configured temperature.
-        const body: { messages: ChatRequestMessage[]; stream_options?: unknown } = JSON.parse(
-          String(init?.body),
-        )
+        const body: ChatRequestBody = JSON.parse(String(init?.body))
         delete body.stream_options
-        const lastUserIndex = body.messages.findLastIndex(({ role }) => role === 'user')
-        body.messages.forEach((message, index) => {
-          if (message.role !== 'assistant') return
-          if (index > lastUserIndex && message.tool_calls?.length) {
-            message.reasoning_content ??= ''
-          } else {
-            delete message.reasoning_content
-          }
-        })
+        applyChatReasoningReplay(body, settings.reasoningReplay ?? 'tool-turn')
         return (config.fetch ?? globalThis.fetch)(input, {
           ...init,
           body: JSON.stringify({ ...body, temperature }),
@@ -165,12 +308,14 @@ export function getLanguageModel(config: ConfigAi) {
       ...options,
       name: compatName,
       apiKey: compatibleKey,
-      headers: compatibleKey === '' ? { Authorization: 'Bearer ' } : undefined,
+      headers:
+        compatibleKey === '' ? { ...options.headers, Authorization: 'Bearer ' } : options.headers,
       transformRequestBody(body) {
-        const messages = body.messages as ChatRequestMessage[]
+        const chat = body as unknown as ChatRequestBody
+        if (settings.reasoningReplay) applyChatReasoningReplay(chat, settings.reasoningReplay)
         return {
           ...body,
-          messages: messages
+          messages: chat.messages
             .filter(({ role }) => !legacyNoSystemMessage || role !== 'system')
             .map((message) => {
               if (message.role === 'system' && legacyReasoningModel) {
@@ -202,15 +347,6 @@ export function getLanguageModel(config: ConfigAi) {
           if (isNativeDeepSeek) {
             return {
               ...params,
-              prompt: params.prompt.map((message) => {
-                const reasoning = message.providerOptions?.openaiCompatible?.reasoning_content
-                return message.role === 'assistant' && typeof reasoning === 'string'
-                  ? {
-                      ...message,
-                      content: [{ type: 'reasoning', text: reasoning }, ...message.content],
-                    }
-                  : message
-              }),
               providerOptions: {
                 ...params.providerOptions,
                 deepseek: {
@@ -249,8 +385,10 @@ export function getLanguageModel(config: ConfigAi) {
               ...params.providerOptions,
               [compatName]: {
                 ...params.providerOptions?.[compatName],
-                ...(effort && { reasoningEffort: effort }),
-                ...(effort && config.provider === 'siliconflow' && { enable_thinking: true }),
+                ...(effort &&
+                  (config.provider === 'siliconflow'
+                    ? getSiliconFlowThinkingSettings(config.model, effort)
+                    : { reasoningEffort: effort })),
                 ...(completionLimit !== undefined && { max_completion_tokens: completionLimit }),
               },
             },
@@ -261,6 +399,12 @@ export function getLanguageModel(config: ConfigAi) {
       extractReasoningMiddleware({ tagName: 'think' }),
     ],
   })
+}
+
+export function getResponsesBase(config: ConfigAi) {
+  return config.provider === 'openai-compatible' && isOfficialOpenAiBase(config.apiBase)
+    ? OPENAI_API_BASE
+    : getApiBase(config)
 }
 
 export function getApiBase(config: ConfigAi) {
@@ -285,5 +429,5 @@ export function getApiBase(config: ConfigAi) {
   if (config.provider === 'litellm') {
     return config.apiBase || 'http://localhost:4000/v1'
   }
-  return config.apiBase || 'https://api.openai.com/v1'
+  return config.apiBase || OPENAI_API_BASE
 }

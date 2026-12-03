@@ -14,6 +14,7 @@ import type {
   AgentToolProgressEvent,
   AgentTurnEvent,
   PlanStep,
+  ReasoningProviderMetadata,
   ResearchThread,
 } from '~~/shared/types/agent-thread'
 
@@ -234,6 +235,36 @@ function getPlanParts(thread: ResearchThread) {
     message.role === 'assistant' ? message.parts.filter((part) => part.type === 'plan') : [],
   )
 }
+
+it('commits metadata-only reasoning before sending the next tool turn', async () => {
+  const metadata: ReasoningProviderMetadata = {
+    type: 'responses',
+    source: 'b'.repeat(64),
+    items: [
+      { itemId: 'rs_one', encryptedContent: 'opaque', summary: '', beforeToolCallId: 'plan' },
+    ],
+  }
+  const first: AgentTurnEvent = {
+    type: 'turn-complete',
+    result: {
+      text: '',
+      reasoning: '',
+      reasoningProviderMetadata: metadata,
+      resolvedMode: 'tools',
+      toolCalls: [call('plan', 'update_plan', { steps: planSteps })],
+    },
+  }
+  const { controller, requests } = setup(makeThread(), [[first], [complete([], 'Done.')]])
+  await controller.sendMessage('Start')
+  const parts = (threadMessages: ResearchThread['messages'] | AgentTurnRequest['messages']) =>
+    threadMessages.flatMap((message) =>
+      message.role === 'assistant' ? message.parts.filter((part) => part.type === 'reasoning') : [],
+    )
+  const expected = [{ type: 'reasoning', text: '', streaming: false, providerMetadata: metadata }]
+  assert.deepEqual(parts(controller.getThread().messages), expected)
+  assert.ok(requests[1])
+  assert.deepEqual(parts(requests[1].messages), expected)
+})
 
 it('finalizes all open steps on natural completion and synchronizes only the latest plan part', async () => {
   const initial = makeThread()
@@ -763,7 +794,6 @@ it('interrupts only unfinished searches, preserves checked evidence, and reuses 
     messages: requests[1]!.messages,
     dynamicContext: '',
     mode: 'tools',
-    isDeepSeek: false,
   })
   const toolResults = replay.find(({ role }) => role === 'tool')
   assert.deepEqual(
@@ -953,7 +983,6 @@ it('restores interrupted checkpoints and drains steering while keeping native ca
   const projected = buildCoreMessagesFromThread({
     messages,
     mode: 'tools',
-    isDeepSeek: false,
     dynamicContext: '',
   })
   const replay = projected.find(({ role }) => role === 'tool')?.content[0]

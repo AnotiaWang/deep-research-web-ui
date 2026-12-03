@@ -24,6 +24,31 @@
       "apiKey": "API 密钥",
       "apiBase": "API Base URL",
       "model": "模型名称",
+      "protocol": {
+        "label": "API 协议",
+        "options": {
+          "auto": "自动",
+          "chat-completions": "Chat Completions",
+          "responses": "Responses"
+        },
+        "autoHelp": "自动模式当前选择：{protocol}。",
+        "serverAutoHelp": "服务端根据实际的服务商配置选择协议。",
+        "corsWarning": "浏览器可能因 CORS 限制而无法访问 OpenAI 官方 Responses API。请使用服务端模式，或改用允许浏览器直连的网关。"
+      },
+      "modelsLoading": "正在获取可用模型…",
+      "modelsErrors": {
+        "invalidBase": "请输入有效的 HTTP 或 HTTPS API 地址，或手动填写模型 ID。",
+        "auth": "服务商拒绝了模型列表请求。请检查 API 密钥和权限，或手动填写模型 ID。",
+        "http": "服务商未能提供模型列表。请检查 API 地址，或手动填写模型 ID。",
+        "network": "无法获取模型列表。请检查网络及服务商是否允许浏览器直连（CORS），或手动填写模型 ID。",
+        "invalidResponse": "无法识别服务商返回的模型列表。请手动填写模型 ID。"
+      },
+      "modelHints": {
+        "contextLength": "上下文窗口：{tokens} tokens",
+        "maxOutput": "服务商输出上限：{tokens} tokens",
+        "reasoning": "服务商标注支持推理"
+      },
+      "ollamaContextHelp": "如果较小的上下文窗口（如 4K）导致截断，请在 Ollama 服务端调大 OLLAMA_CONTEXT_LENGTH，或在 Modelfile 中设置 num_ctx。",
       "contextSize": "上下文长度",
       "contextSizeHelp": "发送给模型的最大 token 数量，不能超过模型本身支持的上下文长度。",
       "maxOutputTokens": "最大输出长度",

@@ -1,5 +1,10 @@
 import { skipHydrate } from 'pinia'
-import { DEFAULT_AI_CONTEXT_SIZE, getApiBase, isAiApiKeyRequired } from '~~/shared/utils/ai-model'
+import {
+  DEFAULT_AI_CONTEXT_SIZE,
+  getApiBase,
+  isAiApiKeyRequired,
+  parseAiProtocol,
+} from '~~/shared/utils/ai-model'
 import {
   DEFAULT_AI_MODEL,
   parseAiReasoningEffort,
@@ -12,7 +17,10 @@ function validateConfig(config: Config) {
   const ai = config.ai
   if (isAiApiKeyRequired(ai.provider) && !ai.apiKey) return false
   if (typeof ai.contextSize !== 'undefined' && ai.contextSize < 0) return false
-  if (typeof ai.maxOutputTokens !== 'undefined' && ai.maxOutputTokens < 0) return false
+  // Older settings could persist a cleared number input as an empty string.
+  if (ai.maxOutputTokens != null && String(ai.maxOutputTokens) !== '' && ai.maxOutputTokens <= 0) {
+    return false
+  }
 
   const ws = config.webSearch
   if (ws.provider === 'parallel') return false // Parallel requires the server runtime.
@@ -36,6 +44,7 @@ export const useConfigStore = defineStore('config', () => {
   const serverConfig = computed(() => ({
     aiProvider: runtimeConfig.public.aiProvider,
     aiModel: runtimeConfig.public.aiModel,
+    aiProtocol: runtimeConfig.public.aiProtocol,
     aiContextSize: runtimeConfig.public.aiContextSize,
     aiMaxOutputTokens: runtimeConfig.public.aiMaxOutputTokens,
     aiReasoningEffort: runtimeConfig.public.aiReasoningEffort,
@@ -52,6 +61,7 @@ export const useConfigStore = defineStore('config', () => {
     ai: {
       provider: 'openai-compatible',
       model: DEFAULT_AI_MODEL,
+      protocol: 'auto',
       contextSize: DEFAULT_AI_CONTEXT_SIZE,
     },
     webSearch: {
@@ -59,6 +69,7 @@ export const useConfigStore = defineStore('config', () => {
       concurrencyLimit: 2,
     },
   } satisfies Config)
+  localConfig.value.ai.protocol = parseAiProtocol(localConfig.value.ai.protocol)
 
   // InfiniAI was removed as a provider. Its API is OpenAI-compatible,
   // so migrate saved configs instead of leaving them broken.
@@ -73,6 +84,7 @@ export const useConfigStore = defineStore('config', () => {
         ai: {
           provider: serverConfig.value.aiProvider as any,
           model: serverConfig.value.aiModel,
+          protocol: parseAiProtocol(serverConfig.value.aiProtocol),
           contextSize: serverConfig.value.aiContextSize,
           maxOutputTokens: serverConfig.value.aiMaxOutputTokens || undefined,
           reasoningEffort: parseAiReasoningEffort(serverConfig.value.aiReasoningEffort),

@@ -190,7 +190,6 @@ it('compacts historical assistant visuals for both transport modes while preserv
     const projected = buildCoreMessagesFromThread({
       messages,
       mode,
-      isDeepSeek: false,
       dynamicContext: '',
     })
     const assistant = projected.find(({ role }) => role === 'assistant')

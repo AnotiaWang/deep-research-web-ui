@@ -24,6 +24,31 @@
       "apiKey": "API 키",
       "apiBase": "API Base URL",
       "model": "모델",
+      "protocol": {
+        "label": "API 프로토콜",
+        "options": {
+          "auto": "자동",
+          "chat-completions": "Chat Completions",
+          "responses": "Responses"
+        },
+        "autoHelp": "자동 모드에서 현재 선택된 프로토콜: {protocol}.",
+        "serverAutoHelp": "서버가 실제 제공자 설정에 따라 프로토콜을 선택합니다.",
+        "corsWarning": "CORS 제한으로 브라우저가 OpenAI 공식 Responses API 요청을 차단할 수 있습니다. 서버 모드 또는 브라우저 요청을 허용하는 게이트웨이를 사용하세요."
+      },
+      "modelsLoading": "사용 가능한 모델을 불러오는 중…",
+      "modelsErrors": {
+        "invalidBase": "유효한 HTTP 또는 HTTPS API 기본 주소를 입력하거나 모델 ID를 직접 입력하세요.",
+        "auth": "제공자가 모델 목록 요청을 거부했습니다. API 키와 권한을 확인하거나 모델 ID를 직접 입력하세요.",
+        "http": "제공자가 모델 목록을 반환하지 못했습니다. API 기본 주소를 확인하거나 모델 ID를 직접 입력하세요.",
+        "network": "모델 목록을 가져올 수 없습니다. 네트워크 연결과 제공자의 브라우저 요청 허용 여부(CORS)를 확인하거나 모델 ID를 직접 입력하세요.",
+        "invalidResponse": "제공자가 반환한 모델 목록을 읽을 수 없습니다. 모델 ID를 직접 입력하세요."
+      },
+      "modelHints": {
+        "contextLength": "컨텍스트 창: {tokens} 토큰",
+        "maxOutput": "제공자 출력 한도: {tokens} 토큰",
+        "reasoning": "제공자 표시: 추론 지원"
+      },
+      "ollamaContextHelp": "작은 컨텍스트 창(예: 4K)으로 인한 잘림을 방지하려면 Ollama 서버에서 OLLAMA_CONTEXT_LENGTH를 늘리거나 Modelfile에서 num_ctx를 설정하세요.",
       "contextSize": "컨텍스트 길이",
       "contextSizeHelp": "모델에 전송되는 최대 토큰 수입니다. 모델의 컨텍스트 길이보다 클 수 없습니다.",
       "maxOutputTokens": "최대 출력 토큰",

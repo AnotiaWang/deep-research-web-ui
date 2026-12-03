@@ -24,6 +24,31 @@
       "apiKey": "API sleutel",
       "apiBase": "API Basis-URL",
       "model": "Model",
+      "protocol": {
+        "label": "API-protocol",
+        "options": {
+          "auto": "Automatisch",
+          "chat-completions": "Chat Completions",
+          "responses": "Responses"
+        },
+        "autoHelp": "De automatische modus kiest nu {protocol}.",
+        "serverAutoHelp": "De server kiest het protocol op basis van zijn providerinstellingen.",
+        "corsWarning": "De browser kan verzoeken naar de officiële OpenAI Responses API blokkeren (CORS). Gebruik de servermodus of een gateway die browserverzoeken toestaat."
+      },
+      "modelsLoading": "Beschikbare modellen laden…",
+      "modelsErrors": {
+        "invalidBase": "Voer een geldige HTTP- of HTTPS-basis-URL in, of voer de model-ID handmatig in.",
+        "auth": "De provider heeft het verzoek om de modellenlijst geweigerd. Controleer je API-sleutel en rechten, of voer de model-ID handmatig in.",
+        "http": "De provider kon de modellenlijst niet ophalen. Controleer de API-basis-URL of voer de model-ID handmatig in.",
+        "network": "De modellenlijst is niet bereikbaar. Controleer de verbinding en of de provider browserverzoeken toestaat (CORS), of voer de model-ID handmatig in.",
+        "invalidResponse": "De provider heeft een onherkenbare modellenlijst teruggestuurd. Voer de model-ID handmatig in."
+      },
+      "modelHints": {
+        "contextLength": "Contextvenster: {tokens} tokens",
+        "maxOutput": "Uitvoerlimiet van de provider: {tokens} tokens",
+        "reasoning": "Provider meldt ondersteuning voor redeneren"
+      },
+      "ollamaContextHelp": "Voorkom afkapping bij een klein contextvenster (zoals 4K) door OLLAMA_CONTEXT_LENGTH op de Ollama-server te verhogen of num_ctx in de Modelfile in te stellen.",
       "contextSize": "Contextlengte",
       "contextSizeHelp": "Het maximale aantal tokens dat naar het model wordt verzonden. Kan niet groter zijn dan de contextlengte van het model.",
       "maxOutputTokens": "Max. uitvoertokens",

@@ -21,6 +21,8 @@ export type ConfigWebSearchProvider =
 
 export type AiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+export type AiApiProtocol = 'auto' | 'chat-completions' | 'responses'
+
 export type OrchestratorExecutionMode = 'auto' | 'tools' | 'json'
 
 export interface ConfigAi {
@@ -28,6 +30,7 @@ export interface ConfigAi {
   apiKey?: string
   apiBase?: string
   model: string
+  protocol?: AiApiProtocol
   reasoningEffort?: AiReasoningEffort
   /** Leave unset to use the provider's default sampling temperature. */
   temperature?: number
@@ -67,6 +70,7 @@ export interface Config {
 
 export interface ServerRuntimeConfig {
   aiProvider: ConfigAiProvider
+  aiProtocol: string
   aiModel: string
   aiContextSize: number
   aiMaxOutputTokens: number
@@ -87,6 +91,7 @@ export interface ServerRuntimeConfig {
 export interface PublicRuntimeConfig {
   serverMode: boolean
   aiProvider: ConfigAiProvider
+  aiProtocol: string
   aiModel: string
   aiContextSize: number
   aiMaxOutputTokens: number

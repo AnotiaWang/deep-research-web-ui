@@ -18,7 +18,7 @@ const gpt6Models: Record<string, readonly AiReasoningEffort[]> = {
   'gpt-6.2-astra': gpt6Efforts,
 }
 
-const siliconFlowEffortModels = new Set([
+const siliconFlowNumericEffortModels = new Set([
   'pro/deepseek-ai/deepseek-v4',
   'deepseek-ai/deepseek-v4-flash',
   'pro/zai-org/glm-5.2',
@@ -31,9 +31,9 @@ const deepSeekEffortModels = new Set([
   'deepseek-v4-pro',
 ])
 
-function getOpenAiModelId(model: string) {
+export function getOpenAiModelId(model: string) {
   return model
-    .replace(/^(openai|azure)\//, '')
+    .replace(/^(openai|openai-responses|azure)\//, '')
     .replace(/[@:].*$/, '')
     .replace(/-\d{4}-\d{2}-\d{2}$/, '')
 }
@@ -47,6 +47,16 @@ function getOpenAiEfforts(model: string): readonly AiReasoningEffort[] | undefin
   if (/^(gpt-(3|4)([.o-]|$)|o1-(mini|preview)$)/.test(model)) return []
 }
 
+export function getSiliconFlowThinkingSettings(model: string, effort: AiReasoningEffort) {
+  return {
+    enable_thinking: effort !== 'none',
+    ...(effort !== 'none' &&
+      siliconFlowNumericEffortModels.has(model.trim().toLowerCase()) && {
+        reasoning_effort: /^(xhigh|max)$/.test(effort) ? 'max' : 'high',
+      }),
+  }
+}
+
 export function parseAiReasoningEffort(value: unknown): AiReasoningEffort | undefined {
   return gatewayEfforts.find((effort) => effort === value)
 }
@@ -56,73 +66,93 @@ export function parseAiTemperature(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
-export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>) {
+type ReasoningReplay = 'all' | 'tool-calls' | 'tool-turn'
+
+export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>): {
+  efforts: readonly AiReasoningEffort[]
+  supportsNativeTools: boolean
+  useCompletionTokenLimit?: boolean
+  reasoningReplay?: ReasoningReplay
+} {
   const model = config.model?.trim().toLowerCase() ?? ''
   const openAiModel = getOpenAiModelId(model)
-  const usesGpt6 = Object.hasOwn(gpt6Models, openAiModel)
   const openAiEfforts = getOpenAiEfforts(openAiModel)
-  const openAiTools = /^(gpt-6(?:\.[12])?(?:-|$)|gpt-5(?:[.-]|$)|o3$|o4-mini$)/.test(openAiModel)
-  const gatewayModel = model.replace(
-    /^(?:openrouter\/)?(?:(?:anthropic|google|vertex_ai|vertex-ai|gemini)\/)?/,
-    '',
-  )
-  const gatewayTools = openAiTools || /^(claude|gemini)-/.test(gatewayModel)
-  const deepSeekModel = model.replace(/^(?:pro\/)?deepseek-ai\//, '')
-  const deepSeekTools = /^deepseek-(v4(?:\.\d+)?(?:-|$)|flash(?:-|$))/.test(deepSeekModel)
-  // Compatible endpoints can expose namespaced models regardless of the upstream family.
-  const compatibleModel = model
-    .split('/')
-    .at(-1)!
-    .replace(/[@:].*$/, '')
+  const family = (model.split('/').at(-1) ?? '').replace(/[@:].*$/, '')
+  const deepSeekV4 = /^deepseek-(?:v[4-9](?=[.-]|$)|flash(?:-|$))/.test(family)
+  const deepSeekChat = /^deepseek-(?:chat|reasoner|v\d|r1|flash)(?=[.-]|$)/.test(family)
   const incompatibleModel =
-    /^(?:o1-(?:mini|preview)|gpt-3\.5-turbo-(?:0301|instruct)|gpt-4-0314)(?:-|$)/.test(
-      compatibleModel,
-    ) ||
+    /^(?:o1-(?:mini|preview)|gpt-3\.5-turbo-(?:0301|instruct)|gpt-4-0314)(?:-|$)/.test(family) ||
     /(?:^|-)(?:base|embedding|embed|reranker|rerank|search|realtime|tts|transcribe|distill)(?:-|$)/.test(
-      compatibleModel,
+      family,
     )
-  const compatibleTools =
-    !/(?:^|\/)ollama\//.test(model) &&
+  const gatewayTools =
     !incompatibleModel &&
-    /^(?:claude-(?:3|haiku|sonnet|opus)|gemini-(?:1\.5|2|3)|deepseek-(?:chat|reasoner|v[234]|r1|flash)|qwen[\d.]*|gpt-(?:3\.5-turbo|4o?|5|6)|o[134])(?:[.-]|$)/.test(
-      compatibleModel,
-    )
+    (deepSeekChat ||
+      /^(?:claude|gemini|qwen[\d.]*|qwq|glm|kimi|grok|llama\d*|mistral(?:tral)?|mixtral|ministral|codestral|gpt-(?:3\.5-turbo|4o?|5|6|oss)|o[134]|codex)(?:[.-]|$)/.test(
+        family,
+      ))
+  const siliconFlowThinking =
+    !incompatibleModel &&
+    (siliconFlowNumericEffortModels.has(model) ||
+      /^(?:deepseek-(?:r1|reasoner|v3\.2|v[4-9]|flash)|qwen3|qwq|glm-(?:4\.[5-9]|5)|kimi-(?:k2|thinking)|minimax-m2|step-3|gpt-oss)(?:[.-]|$)/.test(
+        family,
+      ))
+  // DeepSeek's current tool protocol requires reasoning on all assistant messages.
+  // Other SiliconFlow thinking models use it for the tool-calling turns that produced it.
+  const reasoningReplay: ReasoningReplay | undefined =
+    deepSeekV4 && (config.provider === 'deepseek' || config.provider === 'siliconflow')
+      ? 'all'
+      : config.provider === 'siliconflow' && siliconFlowThinking
+        ? 'tool-calls'
+        : config.provider === 'deepseek' || (deepSeekChat && config.provider !== 'openrouter')
+          ? 'tool-turn'
+          : undefined
 
   switch (config.provider) {
     case 'deepseek':
       return {
-        efforts: deepSeekEffortModels.has(model) ? (['none', 'low', 'high', 'max'] as const) : [],
-        supportsNativeTools: deepSeekTools,
+        efforts:
+          deepSeekV4 || deepSeekEffortModels.has(model)
+            ? (['none', 'low', 'high', 'max'] as const)
+            : [],
+        supportsNativeTools: !incompatibleModel && deepSeekChat,
+        reasoningReplay,
       }
     case 'siliconflow':
       return {
-        efforts: siliconFlowEffortModels.has(model) ? (['high', 'max'] as const) : [],
-        supportsNativeTools: deepSeekTools,
+        efforts: !siliconFlowThinking
+          ? []
+          : siliconFlowNumericEffortModels.has(model)
+            ? gpt6OptionalEfforts
+            : optionalEfforts,
+        supportsNativeTools: Boolean(family) && !incompatibleModel,
+        reasoningReplay,
       }
     case 'ollama':
       return {
         efforts: /^gpt-oss(:|$)/.test(model) ? commonEfforts : optionalEfforts,
-        supportsNativeTools: false,
+        supportsNativeTools: Boolean(family) && !incompatibleModel,
       }
     case '302-ai':
       return {
-        efforts:
-          openAiModel === DEFAULT_AI_MODEL
-            ? (['low', 'medium'] as const)
-            : /^(o3|o3-mini|o4-mini)$/.test(openAiModel)
-              ? commonEfforts
-              : [],
-        supportsNativeTools: openAiTools,
+        efforts: openAiEfforts ?? (gatewayTools ? gatewayEfforts : []),
+        supportsNativeTools: gatewayTools,
+        reasoningReplay,
       }
     case 'openrouter':
     case 'requesty':
-      return { efforts: openAiEfforts ?? gatewayEfforts, supportsNativeTools: gatewayTools }
+      return {
+        efforts: openAiEfforts ?? gatewayEfforts,
+        supportsNativeTools: gatewayTools,
+        reasoningReplay,
+      }
     case 'openai-compatible':
     case 'litellm':
       return {
         efforts: openAiEfforts ?? gatewayEfforts,
-        useCompletionTokenLimit: usesGpt6,
-        supportsNativeTools: config.provider === 'litellm' ? gatewayTools : compatibleTools,
+        useCompletionTokenLimit: !model.includes('/') && Object.hasOwn(gpt6Models, openAiModel),
+        supportsNativeTools: gatewayTools && !/(?:^|\/)ollama\//.test(model),
+        reasoningReplay,
       }
     default:
       return { efforts: [], supportsNativeTools: false }
