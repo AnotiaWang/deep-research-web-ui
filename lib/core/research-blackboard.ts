@@ -2,6 +2,7 @@ import type { ResearchLearning } from '~~/shared/types/research-session'
 import { estimateMaxSearches } from '~~/shared/utils/research-input'
 import { deduplicateLearnings } from '~~/shared/utils/research-learning'
 import {
+  InvalidSearchDateRangeError,
   resolveSearchPlan,
   type SearchConstraints,
   type SearchPlan,
@@ -121,7 +122,13 @@ export function createResearchBlackboard({
       if (!normalizeQueryKey(candidate.query)) continue
       const parentNodeId =
         requestedParent && isValidParentNodeId(requestedParent) ? requestedParent : anchorNodeId
-      const plan = resolveCandidate(candidate, parentNodeId)
+      let plan: SearchPlan
+      try {
+        plan = resolveCandidate(candidate, parentNodeId)
+      } catch (error) {
+        if (error instanceof InvalidSearchDateRangeError) continue
+        throw error
+      }
       const key = searchPlanKey(plan)
       if (seenSearches.has(key) || selected.has(key)) continue
       selected.set(key, { ...plan, parentNodeId })

@@ -113,14 +113,24 @@ describe('query planning', () => {
     assert.deepEqual(candidate.includeDomains, ['elsewhere.example'])
   })
 
-  it('leaves node IDs and query keys available if constraint resolution fails', () => {
+  it('skips a reversed date range without reserving a node ID or search slot', () => {
     const board = makeBlackboard()
     const good = searchPlan('Product releases')
     const bad = { ...searchPlan('Invalid dates'), startDate: '2026-03-31', endDate: '2026-03-01' }
 
-    assert.throws(() => board.planTasks([good, bad], 2), /start date must not be after end date/)
-    assert.deepEqual(board.getValidParentNodeIds(), ['0'])
-    assert.deepEqual(board.planTasks([good], 1), [{ ...good, nodeId: '0-0', parentNodeId: '0' }])
+    assert.deepEqual(board.planTasks([bad, good], 1), [
+      { ...good, nodeId: '0-0', parentNodeId: '0' },
+    ])
+    assert.deepEqual(board.getValidParentNodeIds(), ['0', '0-0'])
+    const corrected = {
+      ...bad,
+      startDate: bad.endDate,
+      endDate: bad.startDate,
+      timeRange: undefined,
+    }
+    assert.deepEqual(board.planTasks([corrected], 1), [
+      { ...corrected, nodeId: '0-1', parentNodeId: '0' },
+    ])
   })
 })
 

@@ -345,6 +345,24 @@ describe('research agent loop', () => {
     assert.ok(steps.every((step) => step.type !== 'error'))
   })
 
+  it('runs valid root follow-ups after skipping a task with reversed dates', async () => {
+    mockModel([
+      respond({ queries: [{ ...task(schedule), timeRange: 'week' }] }),
+      extractCurrentSearch,
+      respond(
+        continuation(
+          { ...nextTask(combined, '0'), startDate: '2026-03-31', endDate: '2026-03-01' },
+          nextTask(details, '0'),
+        ),
+      ),
+      extractCurrentSearch,
+    ])
+    const { steps, searches, result } = await run({ maxDepth: 2 })
+    assert.deepEqual(searches, [schedule, details])
+    assert.deepEqual(emittedNodes(steps).at(-1), [details, '0-1', '0'])
+    assert.equal(result.learnings.length, 2)
+  })
+
   it('executes identical keywords when effective branch filters differ', async () => {
     mockModel([
       respond({ queries: [{ ...task(schedule), timeRange: 'week' }, task(costs)] }),
