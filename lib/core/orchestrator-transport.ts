@@ -41,7 +41,7 @@ export type OrchestratorTransportEvent =
 
 const parentNodeId = z.string().trim().min(1)
 const planSearchSchema = searchPlanSchema.extend({ parentNodeId })
-const readSourcesSchema = z.object({
+export const readSourcesSchema = z.object({
   parentNodeId,
   urls: z.array(z.string().url()).min(1).max(2),
   researchGoal: z.string().trim().min(1),
@@ -149,6 +149,7 @@ type TurnOptions = {
   messages: ReadonlyArray<CoreMessage>
   userContent: string
   jsonSchemaInstruction: string
+  canRead?: boolean
   /** Optionally map a caller-specific JSON format to the normalized decision. */
   parseJsonTurn?: (value: unknown) => OrchestratorTurnDecision | undefined
   signal?: AbortSignal
@@ -195,9 +196,10 @@ export function createOrchestratorTransport(
   async function* runTools(options: TurnOptions): TurnStream {
     const userMessage = { role: 'user', content: options.userContent } as const
     const params = { ...request(options, userMessage), toolChoice: 'required' as const }
-    const stream = canRead
-      ? streamText({ ...params, tools: searchAndReadTools })
-      : streamText({ ...params, tools: searchTools })
+    const stream =
+      canRead && options.canRead !== false
+        ? streamText({ ...params, tools: searchAndReadTools })
+        : streamText({ ...params, tools: searchTools })
     const toolCalls: ToolCallPart[] = []
     const nextTasks: OrchestratorAction[] = []
     let finished: z.output<typeof finishResearchSchema> | undefined

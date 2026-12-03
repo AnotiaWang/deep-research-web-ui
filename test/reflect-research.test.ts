@@ -85,6 +85,10 @@ const continueResult: ReflectResearchResult = {
   gaps: ['Confirm the final timeline'],
   nextTasks: [nextTask],
 }
+const normalizedContinue = {
+  ...continueResult,
+  nextTasks: [{ ...nextTask, action: 'search' }],
+}
 const finishResult: ReflectResearchResult = {
   decision: 'finish',
   stopReason: 'The project records confirm the opening date.',
@@ -175,7 +179,7 @@ describe('research orchestrator', () => {
 
     const signal = new AbortController().signal
     const events = await Array.fromAsync(reflector.reflectAndPlan(roundSummary, { signal }))
-    assert.deepEqual(events, [{ type: 'object', value: continueResult }])
+    assert.deepEqual(events, [{ type: 'object', value: normalizedContinue }])
     assert.equal(calls[0]!.abortSignal, signal)
     assert.equal(calls[0]!.maxTokens, 2048)
     assert.equal(calls[0]!.mode.type, 'regular')
@@ -226,20 +230,75 @@ describe('research orchestrator', () => {
     assert.match(promptTexts(calls[1]!).at(-1)!, /"round":2,"remainingRounds":0/)
   })
 
-  it('accepts a fenced early stop without arrays and records schema defaults in history', async () => {
+  it('normalizes a fenced early stop without arrays and preserves the provider reply in history', async () => {
     const value = { decision: 'finish', stopReason: 'Evidence is sufficient' }
-    mockModel(textOutput('```json\n' + JSON.stringify(value) + '\n```'))
+    const reply = '```json\n' + JSON.stringify(value) + '\n```'
+    mockModel(textOutput(reply))
     const reflector = orchestrator()
     reflector.seedInitialTurn(initialTurn)
 
     assert.deepEqual(await Array.fromAsync(reflector.reflectAndPlan(roundSummary)), [
-      { type: 'object', value },
+      { type: 'object', value: { ...value, gaps: [], nextTasks: [] } },
     ])
-    assert.deepEqual(JSON.parse(String(reflector.getMessages().at(-1)?.content)), {
-      ...value,
-      gaps: [],
-      nextTasks: [],
-    })
+    assert.equal(reflector.getMessages().at(-1)?.content, reply)
+  })
+
+  it('budgets unread candidates and accepts only read URLs shown in the current turn', async () => {
+    const url = 'https://city.example/project-record'
+    const alreadyRead = 'https://city.example/old-record'
+    const readTask = {
+      action: 'read',
+      parentNodeId: seedTask.nodeId,
+      urls: [url, alreadyRead],
+      researchGoal: 'Confirm the signed opening date',
+    }
+    const calls = mockModel(
+      textOutput(
+        JSON.stringify({
+          decision: 'continue',
+          nextTasks: [readTask, { ...readTask, urls: ['https://example.net/hallucinated'] }],
+        }),
+      ),
+    )
+    const config = { ...aiConfig, contextSize: 4000, maxOutputTokens: 512 }
+    const reflector = orchestrator({ aiConfig: config, canRead: true })
+    reflector.seedInitialTurn(initialTurn)
+    const candidate = { url, sourceNodeId: seedTask.nodeId, title: 'Signed record', read: false }
+    const summary = {
+      ...roundSummary,
+      canRead: true,
+      remainingReads: 1,
+      unreadSources: [
+        { ...candidate, url: 'https://city.example/' + 'oversized-candidate-'.repeat(2000) },
+        candidate,
+        { ...candidate, url: alreadyRead, read: true },
+      ],
+    }
+    assert.deepEqual(await Array.fromAsync(reflector.reflectAndPlan(summary)), [
+      {
+        type: 'object',
+        value: {
+          decision: 'continue',
+          gaps: [],
+          nextTasks: [{ ...readTask, urls: [url] }],
+        },
+      },
+    ])
+    const [system, ...messages] = promptTexts(calls[0]!)
+    assert.match(system!, /Copy URLs only from the unread discovered sources list/)
+    assert.deepEqual(
+      JSON.parse(messages.at(-1)!.match(/Unread discovered sources: ([^\n]+)/)![1]!),
+      [candidate],
+    )
+    assert.doesNotMatch(messages.at(-1)!, /oversized-candidate|old-record/)
+    assert.ok(
+      messages.reduce((total, content) => total + countTokens(content), 0) <=
+        promptTokenBudget({
+          contextSize: config.contextSize,
+          maxOutputTokens: config.maxOutputTokens,
+          system: system!,
+        }),
+    )
   })
 
   it('passes reasoning deltas through in order', async () => {
@@ -253,7 +312,7 @@ describe('research orchestrator', () => {
     assert.deepEqual(await Array.fromAsync(reflector.reflectAndPlan(roundSummary)), [
       { type: 'reasoning', delta: 'Check initial evidence. ' },
       { type: 'reasoning', delta: 'One gap remains.' },
-      { type: 'object', value: continueResult },
+      { type: 'object', value: normalizedContinue },
     ])
   })
 

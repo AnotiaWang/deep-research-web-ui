@@ -1,10 +1,15 @@
-import { createSourceReader, sourceReadLimits, type SourceReader } from '~~/lib/core/read-source'
+import {
+  computeDynamicReadBudget,
+  createSourceReader,
+  sourceReadLimits,
+  type SourceReader,
+} from '~~/lib/core/read-source'
 import { assessSearchLearnings, type SearchAssessment } from '~~/shared/utils/search-assessment'
 import { deduplicateLearnings } from '~~/shared/utils/research-learning'
 import pLimit, { type LimitFunction } from 'p-limit'
 import { z } from 'zod'
 import { parseStreamingJson, structuredOutputError } from '~~/shared/utils/json'
-import type { ConfigAi } from '~~/shared/types/config'
+import type { ConfigAi, OrchestratorExecutionMode } from '~~/shared/types/config'
 import type { ResearchLearning } from '~~/shared/types/research-session'
 import {
   searchPlanSchema,
@@ -34,13 +39,13 @@ import {
   normalizeQueryKey,
   normalizeSearchDomains,
   type BlackboardTaskStatus,
+  type PlannedReadTask,
 } from '~~/lib/core/research-blackboard'
 import {
   createResearchOrchestrator,
-  reflectResearchSchema,
   type OrchestratorRoundSummary,
-  type PartialReflectResearchResult,
 } from '~~/lib/core/reflect-research'
+import type { OrchestratorTurnDecision } from '~~/lib/core/orchestrator-transport'
 
 export type { ResearchResult } from '~~/shared/types/research-session'
 
@@ -87,11 +92,13 @@ export type ResearchStep =
   | { type: 'error'; message: string; nodeId: string; searchFailureReason?: SearchFailureReason }
   | { type: 'complete'; learnings: ProcessedSearchResult['learnings'] }
 
-type ResearchNodeTask = PartialSearchQuery & {
+type SearchNodeTask = PartialSearchQuery & {
+  action?: 'search'
   nodeId: string
   parentNodeId: string
   query: string
 }
+type ResearchNodeTask = SearchNodeTask | PlannedReadTask
 
 type ResearchRuntime = {
   query: string
@@ -133,6 +140,7 @@ export async function deepResearch({
   webSearchFunction,
   pLimitInstance,
   maxSearches,
+  orchestratorMode,
   signal,
 }: {
   query: string
@@ -155,15 +163,32 @@ export async function deepResearch({
   pLimitInstance?: LimitFunction
   /** Optional cap on planned tasks. Recovery attempts stay within their worker. */
   maxSearches?: number
+  orchestratorMode?: OrchestratorExecutionMode
   signal?: AbortSignal
 }) {
   throwIfAborted(signal)
   const rootQuery = originalQuery ?? query
   const limit = pLimitInstance ?? pLimit(2)
+  const readSource = webSearchFunction.readSource
+  const readAvailable = sourceReader?.available ?? !!readSource
+  const readUrls = readAvailable ? sourceUrls?.slice(0, sourceReadLimits.perNode) : undefined
+  const retry = retryNode && retryNode.id !== '0' && !readUrls?.length ? retryNode : undefined
+  const anchorNodeId = retry?.id ?? nodeId
+  const blackboard = createResearchBlackboard({
+    rootQuery,
+    anchorNodeId,
+    baseConstraints: searchConstraints,
+    breadth,
+    maxDepth,
+    currentDepth,
+    initialLearnings: learnings,
+    maxSearches,
+  })
   const reader =
     sourceReader ??
-    createSourceReader(webSearchFunction.readSource, signal, {
+    createSourceReader(readSource, signal, {
       concurrency: Math.min(sourceReadLimits.concurrency, limit.concurrency),
+      maxReads: computeDynamicReadBudget(blackboard.budget.maxSearches),
     })
   const progress = (step: ResearchStep) => {
     throwIfAborted(signal)
@@ -180,19 +205,6 @@ export async function deepResearch({
     progress,
     signal,
   }
-  const readUrls = reader.available ? sourceUrls?.slice(0, sourceReadLimits.perNode) : undefined
-  const retry = retryNode && retryNode.id !== '0' && !readUrls?.length ? retryNode : undefined
-  const anchorNodeId = retry?.id ?? nodeId
-  const blackboard = createResearchBlackboard({
-    rootQuery,
-    anchorNodeId,
-    baseConstraints: searchConstraints,
-    breadth,
-    maxDepth,
-    currentDepth,
-    initialLearnings: learnings,
-    maxSearches,
-  })
   const executedPlans = new Map<string, SearchPlan>()
   let rootConstraints = searchConstraints
   const constraintsForParent = (parentId: string) => executedPlans.get(parentId) ?? rootConstraints
@@ -205,18 +217,22 @@ export async function deepResearch({
     const numFollowUpQuestions = Math.max(1, Math.ceil(breadth / Math.pow(2, blackboard.round)))
     const outcomes = await Promise.all(
       tasks.map((task) =>
-        limit(() =>
-          executeResearchNode(task, runtime, {
+        limit(async () => {
+          const discoveredSources: WebSearchResult[] = []
+          const outcome = await executeResearchNode(task, runtime, {
             searchConstraints: constraintsForParent(task.parentNodeId),
             numFollowUpQuestions,
-            sourceUrls: readUrls,
-          }),
-        ),
+            sourceUrls: task.action === 'read' ? task.urls : readUrls,
+            recordSources: (results) => discoveredSources.push(...results),
+          })
+          return { outcome, discoveredSources }
+        }),
       ),
     )
     // Commit in plan order so evidence and citations remain stable across concurrent workers.
     for (const [index, task] of tasks.entries()) {
-      const outcome = outcomes[index]!
+      const { outcome, discoveredSources } = outcomes[index]!
+      blackboard.recordDiscoveredSources(task.nodeId, discoveredSources)
       const plan = outcome.plan
       if (plan) executedPlans.set(task.nodeId, plan)
       for (const attempt of outcome.attemptedSearches) blackboard.recordAttemptedSearch(attempt)
@@ -237,7 +253,7 @@ export async function deepResearch({
 
   try {
     const maxInitialTasks = Math.min(breadth, blackboard.remainingSearches())
-    let initialTasks: ResearchNodeTask[] = []
+    let initialTasks: SearchNodeTask[] = []
     if (maxInitialTasks > 0) {
       if (readUrls?.length) {
         const task = { query, researchGoal: query, ...blackboard.allocateChildNodeId() }
@@ -305,6 +321,8 @@ export async function deepResearch({
         searchConstraints: constraintsForParent(anchorNodeId),
         searchProvider: webSearchFunction.provider,
         aiConfig,
+        canRead: reader.available,
+        orchestratorMode,
       })
       errorNodeId =
         lastRound.roundTasks.find((task) => task.learningCount > 0)?.nodeId ?? anchorNodeId
@@ -333,15 +351,35 @@ export async function deepResearch({
             anchorNodeId,
             validParentNodeIds: blackboard.getValidParentNodeIds(),
             totalLearningsCount: blackboard.getLearnings().length,
+            canRead: reader.available,
+            remainingReads: reader.remainingReads(),
+            unreadSources: blackboard.getUnreadSourceCandidates(20),
           },
           errorNodeId,
           progress,
           signal,
         )
         if (!result || result.decision === 'finish') break
-        const tasks = blackboard.planTasks(
-          result.nextTasks,
-          maxNextTasks,
+        const actions = result.nextTasks.map((task) => ({
+          ...task,
+          parentNodeId: blackboard.isValidParentNodeId(task.parentNodeId)
+            ? task.parentNodeId
+            : anchorNodeId,
+        }))
+        const remainingReads = reader.remainingReads()
+        const readTasks =
+          reader.available && remainingReads > 0
+            ? blackboard.planReadTasks(
+                actions.filter((task) => task.action === 'read'),
+                { maxCount: maxNextTasks, remainingReads },
+              )
+            : []
+        // Start explicit reads before search workers can consume the shared read budget.
+        const searchTasks = blackboard.planTasks(
+          actions
+            .filter((task) => task.action === 'search')
+            .map(({ action: _action, ...task }) => task),
+          maxNextTasks - readTasks.length,
           (candidate, parentId) => {
             const plan =
               !retry && parentId === anchorNodeId
@@ -350,6 +388,7 @@ export async function deepResearch({
             return resolveSearchPlan(plan, constraintsForParent(parentId))
           },
         )
+        const tasks = [...readTasks, ...searchTasks]
         if (!tasks.length) break
         for (const task of tasks) {
           progress({
@@ -432,7 +471,7 @@ async function generateInitialTasks(
   const { anchorNodeId } = blackboard
   const addresses = new Map<number, ReturnType<typeof blackboard.allocateChildNodeId>>()
   const stream = generateSearchQueries(options)
-  let tasks: ResearchNodeTask[] = []
+  let tasks: SearchNodeTask[] = []
   let requestedSearchScope: SearchConstraints | undefined
   for await (const chunk of parseStreamingJson(
     stream.fullStream,
@@ -481,7 +520,7 @@ async function reflectOnRound(
   progress: ResearchRuntime['progress'],
   signal?: AbortSignal,
 ) {
-  let reflection: PartialReflectResearchResult | undefined
+  let reflection: OrchestratorTurnDecision | undefined
   for await (const chunk of orchestrator.reflectAndPlan(summary, { signal })) {
     if (chunk.type === 'reasoning') {
       progress({ type: 'generating_query_reasoning', delta: chunk.delta, nodeId })
@@ -493,8 +532,7 @@ async function reflectOnRound(
       return
     }
   }
-  // Wait for the full stream to confirm the final JSON before scheduling any tasks.
-  return reflectResearchSchema.parse(reflection)
+  return reflection
 }
 
 async function executeResearchNode(
@@ -514,13 +552,16 @@ async function executeResearchNode(
     searchConstraints,
     numFollowUpQuestions,
     sourceUrls = [],
+    recordSources,
   }: {
     searchConstraints?: SearchConstraints
     numFollowUpQuestions: number
     sourceUrls?: string[]
+    recordSources: (sources: WebSearchResult[]) => void
   },
 ): Promise<ResearchNodeOutcome> {
   const { nodeId } = task
+  const targetedRead = task.action === 'read'
   let nodeLearnings: ResearchLearning[] = []
   let searchingWeb = false
   let plan: SearchPlan | undefined
@@ -569,7 +610,7 @@ async function executeResearchNode(
         readAttempted = true
         const pages = await Promise.all(sourceUrls.map((url) => reader.read({ url })))
         results = pages.filter((page): page is WebSearchResult => !!page)
-        if (!results.length) {
+        if (!results.length && !targetedRead) {
           plan = await planFallbackSearch()
           continue
         }
@@ -590,13 +631,19 @@ async function executeResearchNode(
         searchingWeb = false
       }
       throwIfAborted(signal)
+      const metadata = sourceMetadata(results)
+      recordSources(metadata)
       progress({
         type: 'search_complete',
-        results: sourceMetadata(results),
+        results: metadata,
         limitations,
         nodeId,
       })
       reader.remember(results)
+      if (targetedRead && !results.length) {
+        assessment = assessSearchLearnings([], [], []).assessment
+        break
+      }
       while (true) {
         const searchResultGenerator = processSearchResult({
           query: plan.query,
@@ -604,6 +651,7 @@ async function executeResearchNode(
           searchProvider: webSearchFunction.provider,
           repairExtraction: extractionRetried,
           canRead: reader.available && !readAttempted,
+          focusQuery: targetedRead ? task.researchGoal : undefined,
           researchGoal: [plan.researchGoal, missingQuestions].filter(Boolean).join('\n'),
           results,
           numFollowUpQuestions,
@@ -660,6 +708,7 @@ async function executeResearchNode(
             const pages = await Promise.all(candidates.map((source) => reader.read(source)))
             const read = pages.filter((page): page is WebSearchResult => !!page)
             if (read.length) {
+              recordSources(sourceMetadata(read))
               // Both versions remain available for exact excerpt validation.
               missingQuestions = validated.readRequests
                 .map((request) => request.question)
@@ -681,7 +730,7 @@ async function executeResearchNode(
         if (!needsRepair || extractionRetried) break
         extractionRetried = true
       }
-      if (searchResult.learnings?.length || attempt === 2) break
+      if (targetedRead || searchResult.learnings?.length || attempt === 2) break
       if (attempt === 0) {
         plan = await planFallbackSearch()
         continue

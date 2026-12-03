@@ -47,6 +47,7 @@ export function processSearchResult({
   searchProvider,
   repairExtraction,
   canRead = false,
+  focusQuery,
   results,
   numLearnings = 5,
   numFollowUpQuestions = 3,
@@ -60,6 +61,7 @@ export function processSearchResult({
   searchProvider?: ConfigWebSearchProvider
   repairExtraction?: boolean
   canRead?: boolean
+  focusQuery?: string
   results: WebSearchResult[]
   language: string
   numLearnings?: number
@@ -150,6 +152,7 @@ export function processSearchResult({
   const prompt = buildSourcePrompt({
     contents: results.map((item) => item.content),
     query: `${query} ${researchGoal ?? ''}`,
+    focusQuery,
     contextSize: aiConfig.contextSize,
     maxOutputTokens: maxTokens,
     system: learningExtractorSystemPrompt(),
