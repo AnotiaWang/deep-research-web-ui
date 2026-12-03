@@ -131,6 +131,55 @@ async function run(options: Partial<Parameters<typeof deepResearch>[0]> = {}) {
   return { steps, learnings }
 }
 
+it('filters normalized URLs with verified findings from later searches and skips all-covered results', async () => {
+  const scheduleAlias = { ...schedule, url: 'https://CITY.example:443/schedule#opening' }
+  const repeatedQuery = 'Rail opening records'
+  const searches: string[] = []
+  const calls = mockModel((options) => {
+    const prompt = lastPrompt(options)
+    if (prompt.includes('"round":1')) {
+      return { decision: 'continue', nextTasks: [plannedSearch] }
+    }
+    if (prompt.includes('"round":2')) {
+      return { decision: 'continue', nextTasks: [{ ...plannedSearch, query: repeatedQuery }] }
+    }
+    if (prompt.includes(`<query>${scheduleQuery}</query>`)) return extraction(schedule)
+    if (prompt.includes(`<query>${followUpQuery}</query>`)) {
+      assert.doesNotMatch(prompt, /city\.example.*\/schedule/i)
+      assert.match(prompt, /city\.example\/timetable/)
+      return extraction(timetable)
+    }
+    assert.doesNotMatch(prompt, /<query>/)
+    return planning(scheduleQuery)
+  })
+  const { learnings, steps } = await run({
+    orchestratorMode: 'json',
+    webSearchFunction: async (query) => {
+      searches.push(query)
+      if (query === scheduleQuery) return [schedule, timetable]
+      if (query === followUpQuery) return [scheduleAlias, timetable]
+      assert.equal(query, repeatedQuery)
+      return [scheduleAlias, timetable]
+    },
+  })
+
+  assert.deepEqual(searches, [scheduleQuery, followUpQuery, repeatedQuery])
+  assert.equal(calls.length, 5)
+  assert.deepEqual(
+    learnings.map(({ url }) => url),
+    [schedule.url, timetable.url],
+  )
+  const searchCompletions = steps.filter(({ type }) => type === 'search_complete')
+  assert.deepEqual(
+    searchCompletions[1]?.results.map(({ url }) => url),
+    [timetable.url],
+  )
+  const skipped = steps.find(({ type }) => type === 'no_evidence')
+  assert.equal(skipped?.assessment.reason, 'already_extracted')
+  assert.equal(skipped?.assessment.resultsCount, 2)
+  assert.equal(skipped?.nodeId, searchCompletions[2]?.nodeId)
+})
+
 for (const fallback of [false, true]) {
   it(`executes a cross-branch read and search with ${fallback ? 'auto fallback to JSON' : 'native tool history'}`, async () => {
     const reflectionCalls: LanguageModelV1CallOptions[] = []
@@ -203,6 +252,12 @@ for (const fallback of [false, true]) {
     })
     assert.deepEqual(searches, [scheduleQuery, fundingQuery, followUpQuery])
     assert.deepEqual(reads, [schedule.url])
+    // An explicit read may revisit a URL that already yielded verified snippet evidence.
+    assert.ok(
+      learnings.some(
+        ({ url, evidence }) => url === schedule.url && evidence?.sourceType === 'search-result',
+      ),
+    )
     assert.ok(
       learnings.some(
         ({ learning, evidence }) =>

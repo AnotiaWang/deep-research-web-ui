@@ -28,7 +28,7 @@ afterEach(() => {
   globals.getLanguageModel = originalModel
 })
 
-function mockModel(outputs: unknown[], prompts: string[] = []) {
+function mockModel(outputs: unknown[], prompts: string[] = [], reasoning: string[][] = []) {
   globals.getLanguageModel = () =>
     new MockLanguageModelV1({
       doStream: async (options) => {
@@ -46,6 +46,10 @@ function mockModel(outputs: unknown[], prompts: string[] = []) {
         return {
           rawCall: { rawPrompt: '', rawSettings: {} },
           stream: convertArrayToReadableStream([
+            ...(reasoning.shift() ?? []).map((textDelta) => ({
+              type: 'reasoning' as const,
+              textDelta,
+            })),
             { type: 'text-delta', textDelta: output },
             {
               type: 'finish',
@@ -541,6 +545,64 @@ describe('on-demand page reading', () => {
     learning: 'The subscription costs 17 dollars per month.',
     quote: page.content,
   }
+
+  it('streams distinct reasoning passes for initial extraction, reading, repair and rewrite', async () => {
+    const rewriteQuery = 'Acme subscription pricing'
+    const invalid = {
+      learnings: [{ ...pageFinding, quote: 'Unmatched fabricated quote.' }],
+      relevantUrls: [url],
+      followUpQuestions: [],
+    }
+    mockModel(
+      [
+        { queries: [plan] },
+        { learnings: [], relevantUrls: [], readRequests: [request], followUpQuestions: [] },
+        invalid,
+        { ...invalid, rewriteQuery },
+        { learnings: [finding], relevantUrls: [url], followUpQuestions: [] },
+      ],
+      [],
+      [
+        [],
+        ['Inspect the ', 'snippet.'],
+        ['Inspect the page.'],
+        ['Verify the quote.'],
+        ['Check the revised search.'],
+      ],
+    )
+    const queries: string[] = []
+    const search: WebSearchFunction = async (query) => {
+      queries.push(query)
+      return [source]
+    }
+    search.readSource = async () => page
+    const { result, steps } = await run(search)
+
+    assert.deepEqual(queries, [plan.query, rewriteQuery])
+    assert.equal(result.learnings.length, 1)
+    assert.deepEqual(
+      steps
+        .filter((step) => step.type === 'processing_search_result_reasoning')
+        .map(({ nodeId, passId, passKind, delta }) => [nodeId, passId, passKind, delta]),
+      [
+        ['0-0', '1', 'initial', 'Inspect the '],
+        ['0-0', '1', 'initial', 'snippet.'],
+        ['0-0', '2', 'after_read', 'Inspect the page.'],
+        ['0-0', '3', 'repair', 'Verify the quote.'],
+        ['0-0', '4', 'rewrite', 'Check the revised search.'],
+      ],
+    )
+    assert.deepEqual(
+      [
+        ...new Set(
+          steps
+            .filter((step) => step.type === 'processing_search_result')
+            .map(({ passId }) => passId),
+        ),
+      ],
+      ['1', '2', '3', '4'],
+    )
+  })
 
   it('reads a promising snippet without date evidence and extracts from the page before rewriting', async () => {
     mockModel([

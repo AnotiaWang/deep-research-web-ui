@@ -28,6 +28,7 @@
   import { abortable } from '~~/shared/utils/abort'
   import type { ResearchHistoryGraph, ResearchHistoryNodeStatus } from '~/types/history'
   import type {
+    ExtractionReasoningPass,
     ResearchFeedbackSnapshot,
     ResearchInputSnapshot,
     ResearchResult,
@@ -50,6 +51,8 @@
     generateQueriesReasoning?: string
     /** Reasoning content when generating learnings for this iteration. */
     generateLearningsReasoning?: string
+    generateLearningsReasoningPasses?: ExtractionReasoningPass[]
+    activeExtractionPassId?: string
     searchResults?: WebSearchResult[]
     /** Learnings from search results */
     learnings?: ProcessedSearchResult['learnings']
@@ -204,12 +207,24 @@
       case 'processing_search_result_reasoning': {
         if (node) {
           node.generateLearningsReasoning = (node.generateLearningsReasoning ?? '') + step.delta
+          node.activeExtractionPassId = step.passId
+          if (step.passId && step.passKind) {
+            node.generateLearningsReasoningPasses ??= []
+            const passes = node.generateLearningsReasoningPasses
+            const pass = passes.find(({ id }) => id === step.passId)
+            if (pass) {
+              pass.content += step.delta
+            } else {
+              passes.push({ id: step.passId, kind: step.passKind, content: step.delta })
+            }
+          }
         }
         break
       }
 
       case 'processing_search_result': {
         if (node) {
+          node.activeExtractionPassId = step.passId
           node.learnings = step.result.learnings || []
         }
         break
@@ -419,6 +434,8 @@
       node.searchResults = undefined
       node.learnings = undefined
       node.generateLearningsReasoning = undefined
+      node.generateLearningsReasoningPasses = undefined
+      node.activeExtractionPassId = undefined
       node.generateQueriesReasoning = undefined
 
       // Remove related search results

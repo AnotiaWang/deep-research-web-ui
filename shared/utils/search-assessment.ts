@@ -6,6 +6,7 @@ export const searchAssessmentSchema = z.object({
   reason: z.enum([
     'verified',
     'no_results',
+    'already_extracted',
     'irrelevant',
     'no_findings',
     'unmatched_sources',

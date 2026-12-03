@@ -10,7 +10,10 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import { z } from 'zod'
 import { parseStreamingJson, structuredOutputError } from '~~/shared/utils/json'
 import type { ConfigAi, OrchestratorExecutionMode } from '~~/shared/types/config'
-import type { ResearchLearning } from '~~/shared/types/research-session'
+import type {
+  ExtractionReasoningPassKind,
+  ResearchLearning,
+} from '~~/shared/types/research-session'
 import {
   searchPlanSchema,
   resolveSearchPlan,
@@ -77,11 +80,14 @@ export type ResearchStep =
       query: string
       result: PartialProcessedSearchResult
       nodeId: string
+      passId?: string
     }
   | {
       type: 'processing_search_result_reasoning'
       delta: string
       nodeId: string
+      passId?: string
+      passKind?: ExtractionReasoningPassKind
     }
   | {
       type: 'node_complete'
@@ -224,7 +230,9 @@ export async function deepResearch({
             numFollowUpQuestions,
             sourceUrls: task.action === 'read' ? task.urls : readUrls,
             recordSources: (results) => discoveredSources.push(...results),
+            isUrlExtracted: blackboard.isUrlExtracted,
           })
+          blackboard.markUrlsExtracted(outcome.learnings.map(({ url }) => url))
           return { outcome, discoveredSources }
         }),
       ),
@@ -519,19 +527,23 @@ async function generateInitialTasks(
 async function reflectOnRound(
   orchestrator: ReturnType<typeof createResearchOrchestrator>,
   summary: OrchestratorRoundSummary,
-  nodeId: string,
+  errorNodeId: string,
   progress: ResearchRuntime['progress'],
   signal?: AbortSignal,
 ) {
   let reflection: OrchestratorTurnDecision | undefined
   for await (const chunk of orchestrator.reflectAndPlan(summary, { signal })) {
     if (chunk.type === 'reasoning') {
-      progress({ type: 'generating_query_reasoning', delta: chunk.delta, nodeId })
+      progress({
+        type: 'generating_query_reasoning',
+        delta: chunk.delta,
+        nodeId: summary.anchorNodeId,
+      })
     } else if (chunk.type === 'object') {
       reflection = chunk.value
     } else {
       const message = chunk.type === 'error' ? chunk.message : structuredOutputError(chunk)
-      progress({ type: 'error', message, nodeId })
+      progress({ type: 'error', message, nodeId: errorNodeId })
       return
     }
   }
@@ -556,11 +568,13 @@ async function executeResearchNode(
     numFollowUpQuestions,
     sourceUrls = [],
     recordSources,
+    isUrlExtracted,
   }: {
     searchConstraints?: SearchConstraints
     numFollowUpQuestions: number
     sourceUrls?: string[]
     recordSources: (sources: WebSearchResult[]) => void
+    isUrlExtracted: (url: string) => boolean
   },
 ): Promise<ResearchNodeOutcome> {
   const { nodeId } = task
@@ -577,6 +591,7 @@ async function executeResearchNode(
     let extractionRetried = false
     let readAttempted = false
     let missingQuestions = ''
+    let passNumber = 0
     const planFallbackSearch = () =>
       generateFallbackSearchPlan({
         query,
@@ -636,18 +651,32 @@ async function executeResearchNode(
       throwIfAborted(signal)
       const metadata = sourceMetadata(results)
       recordSources(metadata)
+      reader.remember(results)
+      const fetchedCount = results.length
+      if (!targetedRead && !sourceUrls.length) {
+        results = results.filter(({ url }) => !isUrlExtracted(url))
+      }
       progress({
         type: 'search_complete',
-        results: metadata,
+        results: results.length === fetchedCount ? metadata : sourceMetadata(results),
         limitations,
         nodeId,
       })
-      reader.remember(results)
+      if (fetchedCount && !results.length) {
+        assessment = {
+          ...assessSearchLearnings([], [], [], extractionRetried).assessment,
+          reason: 'already_extracted',
+          resultsCount: metadata.length,
+        }
+        break
+      }
       if (targetedRead && !results.length) {
         assessment = assessSearchLearnings([], [], []).assessment
         break
       }
+      let passKind: ExtractionReasoningPassKind = attempt === 2 ? 'rewrite' : 'initial'
       while (true) {
+        const passId = String(++passNumber)
         const searchResultGenerator = processSearchResult({
           query: plan.query,
           searchPlan: plan,
@@ -677,12 +706,15 @@ async function executeResearchNode(
               result: chunk.value,
               query: plan.query,
               nodeId,
+              passId,
             })
           } else if (chunk.type === 'reasoning') {
             progress({
               type: 'processing_search_result_reasoning',
               delta: chunk.delta,
               nodeId,
+              passId,
+              passKind,
             })
           } else if (chunk.type === 'error') {
             throw new Error(chunk.message)
@@ -723,6 +755,7 @@ async function executeResearchNode(
                 limitations,
                 nodeId,
               })
+              passKind = 'after_read'
               continue
             }
           }
@@ -732,6 +765,7 @@ async function executeResearchNode(
           (assessment.reason === 'unmatched_quotes' || assessment.reason === 'unmatched_sources')
         if (!needsRepair || extractionRetried) break
         extractionRetried = true
+        passKind = 'repair'
       }
       if (targetedRead || searchResult.learnings?.length || attempt === 2) break
       if (attempt === 0) {

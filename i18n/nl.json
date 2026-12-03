@@ -2,6 +2,12 @@
   "language": "Nederlands",
   "modelThinking": "Nadenken...",
   "modelThinkingComplete": "Nadenken klaar",
+  "extractionReasoningPasses": {
+    "initial": "Eerste extractie",
+    "after_read": "Na het lezen van bronnen",
+    "repair": "Nieuwe verificatiepoging",
+    "rewrite": "Herschreven zoekopdracht"
+  },
   "invalidStructuredOutput": "Het model heeft content geretourneerd die onvolledig of ongeldig is en niet kan worden verwerkt. Probeer een groter of \"slimmer\" model te gebruiken.",
   "truncatedStructuredOutput": "Het model bereikte de limiet voor uitvoertokens voordat het klaar was. Redeneermodellen tellen het denkproces mee; verhoog of wis \"Max. uitvoertokens\" in de instellingen, of de limiet van de provider.",
   "index": {
@@ -341,6 +347,7 @@
     "reasons": {
       "verified": "Bruikbaar bewijs gevonden.",
       "no_results": "De zoekdienst leverde geen bruikbare inhoud. Pas de zoekopdracht aan of controleer de periode en bronnen.",
+      "already_extracted": "Alle resultaten hebben in dit onderzoek al geverifieerde bevindingen opgeleverd.",
       "irrelevant": "Het model beoordeelde de resultaten als niet passend bij het onderzoeksdoel of de gevraagde periode.",
       "no_findings": "Mogelijk relevante bronnen gevonden, maar geen bevindingen die de vraag beantwoorden.",
       "unmatched_sources": "De bevindingen konden niet aan gevonden relevante bronnen worden gekoppeld en zijn niet in het rapport opgenomen.",

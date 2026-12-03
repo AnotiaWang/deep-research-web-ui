@@ -87,6 +87,7 @@ export function createResearchBlackboard({
   const validNodeIds = new Set([anchorNodeId])
   const childCounters = new Map<string, number>()
   const seenSearches = new Set<string>()
+  const extractedUrlKeys = new Set<string>()
   const pendingNodeIds = new Set<string>()
   const discoveredSources = new Map<string, BlackboardSourceCandidate>()
   let learnings: BlackboardLearning[] = deduplicateLearnings(initialLearnings).map((learning) => ({
@@ -122,6 +123,18 @@ export function createResearchBlackboard({
 
   function recordAttemptedSearch(plan: SearchPlan): void {
     seenSearches.add(searchPlanKey(plan))
+  }
+
+  function markUrlsExtracted(urls: string[]): void {
+    for (const url of urls) {
+      const key = normalizeReadableUrl(url)
+      if (key) extractedUrlKeys.add(key)
+    }
+  }
+
+  function isUrlExtracted(url: string): boolean {
+    const key = normalizeReadableUrl(url)
+    return key !== undefined && extractedUrlKeys.has(key)
   }
 
   function remainingSearches(): number {
@@ -336,6 +349,8 @@ export function createResearchBlackboard({
     allocateChildNodeId,
     registerExistingNode,
     recordAttemptedSearch,
+    markUrlsExtracted,
+    isUrlExtracted,
     recordDiscoveredSources,
     markSourceRead,
     isDiscoveredUrl,

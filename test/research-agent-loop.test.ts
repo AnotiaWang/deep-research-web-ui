@@ -185,7 +185,7 @@ describe('research agent loop', () => {
     assert.equal(result.learnings.length, 1)
     assert.deepEqual(
       steps.filter((step) => step.type === 'generating_query_reasoning'),
-      [{ type: 'generating_query_reasoning', delta: 'The schedule is verified.', nodeId: '0-0' }],
+      [{ type: 'generating_query_reasoning', delta: 'The schedule is verified.', nodeId: '0' }],
     )
   })
 
@@ -392,7 +392,10 @@ describe('research agent loop', () => {
       extractCurrentSearch,
       respond(continuation(nextTask(schedule, anchor), nextTask(combined, '0-1'))),
       extractCurrentSearch,
-      respond(continuation(nextTask(details, `${anchor}-0`))),
+      () => [
+        { type: 'reasoning', textDelta: 'Check the construction timeline.' },
+        ...streamOutput(continuation(nextTask(details, `${anchor}-0`))),
+      ],
       extractCurrentSearch,
     ])
     const { steps, searches, result } = await run({
@@ -412,6 +415,16 @@ describe('research agent loop', () => {
     assert.equal(steps[0]?.type, 'searching')
     assert.equal(steps[0]?.nodeId, anchor)
     assert.ok(steps.every((step) => step.type !== 'complete' && step.type !== 'error'))
+    assert.deepEqual(
+      steps.filter((step) => step.type === 'generating_query_reasoning'),
+      [
+        {
+          type: 'generating_query_reasoning',
+          delta: 'Check the construction timeline.',
+          nodeId: anchor,
+        },
+      ],
+    )
     assert.equal(calls.length, 5)
     assert.match(calls[1]![2]!, /"anchorNodeId":"0-1-0","plannedTasks":/)
     assert.match(calls[1]!.at(-1)!, /"validParentNodeIds":\["0-1-0"\]/)

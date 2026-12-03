@@ -2,6 +2,12 @@
   "language": "中文",
   "modelThinking": "思考中...",
   "modelThinkingComplete": "思考完毕",
+  "extractionReasoningPasses": {
+    "initial": "初次提取",
+    "after_read": "阅读来源后",
+    "repair": "重新核验",
+    "rewrite": "改写查询后"
+  },
   "invalidStructuredOutput": "模型返回的内容无效或不完整，无法解析。请尝试换一个更大或者更“聪明”的模型。",
   "truncatedStructuredOutput": "模型输出达到 token 上限，未能完整返回。推理模型的思考内容也计入该上限，请在设置中调高或清空「最大输出长度」，或调高服务商侧的限制。",
   "index": {
@@ -345,6 +351,7 @@
     "reasons": {
       "verified": "已获得可用证据。",
       "no_results": "搜索服务未返回可用内容。可调整查询词，或检查时间和来源范围。",
+      "already_extracted": "本次研究已从所有这些结果中提取了经核验的发现。",
       "irrelevant": "模型判断返回内容不符合本次研究目标或时间要求。",
       "no_findings": "找到可能相关的来源，但未提取出能够回答问题的结论。",
       "unmatched_sources": "提取的结论未能对应到返回且被判为相关的来源，未纳入报告。",

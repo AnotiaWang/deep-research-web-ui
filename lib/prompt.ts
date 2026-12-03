@@ -42,17 +42,22 @@ const sharedResearcherTraits = () =>
 - When information may be outdated relative to your knowledge cutoff, treat user-provided facts and retrieved sources as authoritative.
 - Flag uncertainty, speculation, and conflicting evidence explicitly.`
 
+const researchScopeRules = `- Strictly respect geographic, industry, and other scope constraints from the user query and clarification answers in every task. For a China-only study, do not search for European or US firms unless the user explicitly asks for that comparison.
+- When the research target or constrained region uses a non-English language, plan a balanced mix of local-language and English search queries (e.g. Chinese and English for China). Include both languages when planning a batch of multiple queries, and consider which language is underrepresented when planning a single follow-up. Honor explicit user restrictions on search language.`
+
 /** System prompt for generating SERP / follow-up research queries. */
 export const searchPlannerSystemPrompt = () =>
   `${sharedResearcherTraits()}
 - Your job is to plan concrete web search queries that retrieve high-signal sources.
 - Optimize for specificity and coverage of distinct angles, not creativity for its own sake.
-- Do not invent facts; queries should be answerable by public web results.`
+- Do not invent facts; queries should be answerable by public web results.
+${researchScopeRules}`
 
 /** System prompt for coordinating multiple rounds of web research. */
 export const researchReflectorSystemPrompt = ({ canRead = false }: { canRead?: boolean } = {}) =>
   `${sharedResearcherTraits()}
 - Coordinate web research across rounds. Evaluate evidence coverage against the original goal, including gaps, uncertainty, and contradictions across sources.
+${researchScopeRules}
 - Finish early when the evidence is sufficient or further searches are unlikely to help. Finish when the search budget is exhausted. Give a short stopReason, list any unresolved gaps, and return no nextTasks.
 - Continue only when follow-up work can close important gaps or resolve contradictions. Avoid repeating prior searches with the same filters, and stay within maxNextTasks and the remaining search budget.${canRead ? '\n- When unread discovered sources and a remaining read budget are provided, prefer a targeted read of a primary document over repeating a web search. Use the read_sources tool or a JSON task with action "read", parentNodeId, urls, and researchGoal. Copy URLs only from the unread discovered sources list for this round. Use the researchGoal to state the specific question the document should answer. Each URL counts against remainingReads.' : ''}
 - Attach each follow-up to the most relevant parentNodeId from validParentNodeIds. Use the anchorNodeId for a cross-cutting follow-up if it is in that list.

@@ -13,6 +13,7 @@ import {
   normalizeStoredHistory,
   parseImportedHistoryItem,
 } from '../app/utils/history.ts'
+import type { ExtractionReasoningPass } from '../shared/types/research-session.ts'
 
 const sampleNodes = [
   { id: '0', label: 'Start', status: 'node_complete' as const },
@@ -84,6 +85,38 @@ describe('research history graph', () => {
     )
     assert.equal(restored.nodes[0]?.searchFailureReason, 'rate_limit')
     assert.equal(restored.flowNodes[0]?.data.searchFailureReason, 'rate_limit')
+  })
+
+  it('round trips extraction reasoning passes and keeps legacy string-only reasoning', () => {
+    const passes: ExtractionReasoningPass[] = [
+      { id: '1', kind: 'initial', content: 'Inspect the snippet.' },
+      { id: '2', kind: 'after_read', content: 'Check the full text.' },
+      { id: '3', kind: 'repair', content: 'Verify the quote.' },
+      { id: '4', kind: 'rewrite', content: 'Examine the revised results.' },
+    ]
+    const aggregate = passes.map(({ content }) => content).join('')
+    const graph = createResearchHistoryGraph([
+      ...sampleNodes,
+      {
+        id: '0-1',
+        label: 'Review Vue documentation',
+        generateLearningsReasoning: aggregate,
+        generateLearningsReasoningPasses: passes,
+        status: 'node_complete',
+      },
+    ])
+    const decoded = researchHistoryGraphSchema.parse(JSON.parse(JSON.stringify(graph)))
+    const restored = restoreResearchHistoryGraph(decoded)
+
+    assert.deepEqual(restored.nodes[3]?.generateLearningsReasoningPasses, passes)
+    assert.equal(restored.nodes[3]?.generateLearningsReasoning, aggregate)
+    assert.notEqual(graph.nodes[3]?.generateLearningsReasoningPasses?.[0], passes[0])
+    assert.notEqual(
+      restored.nodes[3]?.generateLearningsReasoningPasses?.[0],
+      decoded.nodes[3]?.generateLearningsReasoningPasses?.[0],
+    )
+    assert.equal(restored.nodes[1]?.generateLearningsReasoning, 'thinking...')
+    assert.equal(restored.nodes[1]?.generateLearningsReasoningPasses, undefined)
   })
 
   it('drops invalid selectedNodeId and rebuilds searchResults from learnings', () => {

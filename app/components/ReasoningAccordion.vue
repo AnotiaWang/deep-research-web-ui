@@ -10,6 +10,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
 
   const props = defineProps<{
     loading?: boolean
+    label?: string
   }>()
 
   const modelValue = defineModel<string>()
@@ -146,6 +147,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
         <span class="truncate">
           {{ loading ? $t('modelThinking') : $t('modelThinkingComplete') }}
         </span>
+        <span v-if="label" class="truncate text-xs font-normal text-muted">{{ label }}</span>
       </div>
       <UIcon
         name="i-lucide-chevron-down"
@@ -174,7 +176,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       ref="expandedRef"
       tabindex="0"
       role="region"
-      :aria-label="loading ? $t('modelThinking') : $t('modelThinkingComplete')"
+      :aria-label="label || (loading ? $t('modelThinking') : $t('modelThinkingComplete'))"
       class="max-h-96 overflow-y-auto border-t border-gray-200/80 dark:border-gray-800/80 px-3 sm:px-4 py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--ui-primary)"
       @scroll.passive="handleExpandedScroll"
     >

@@ -5,6 +5,7 @@ import {
   languagePrompt,
   learningExtractorSystemPrompt,
   reportSystemPrompt,
+  researchReflectorSystemPrompt,
   resolveResponseLanguage,
   searchPlannerSystemPrompt,
 } from '../lib/prompt.ts'
@@ -50,6 +51,14 @@ describe('task-specific system prompts', () => {
 
   it('steers search planning toward specific retrievable queries', () => {
     assert.match(searchPlannerSystemPrompt(), /specificity/)
+  })
+
+  it('preserves geographic and industry scope and asks for both local-language and English queries', () => {
+    for (const prompt of [searchPlannerSystemPrompt(), researchReflectorSystemPrompt()]) {
+      assert.match(prompt, /Strictly respect geographic, industry, and other scope constraints/)
+      assert.match(prompt, /user query and clarification answers/)
+      assert.match(prompt, /balanced mix of local-language and English search queries/)
+    }
   })
 })
 
