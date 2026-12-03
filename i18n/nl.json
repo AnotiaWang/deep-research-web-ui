@@ -2,6 +2,7 @@
   "language": "Nederlands",
   "modelThinking": "Nadenken...",
   "modelThinkingComplete": "Nadenken klaar",
+  "reasoningTruncated": "Eerdere denkstappen zijn weggelaten. Alleen het nieuwste deel wordt getoond.",
   "extractionReasoningPasses": {
     "initial": "Eerste extractie",
     "after_read": "Na het lezen van bronnen",
@@ -393,6 +394,7 @@
       "month": "Afgelopen maand",
       "year": "Afgelopen jaar"
     },
+    "dateRange": "{start} – {end}",
     "rewritten": "Opnieuw gezocht met een aangepaste zoekopdracht",
     "limited": "De zoekdienst heeft deze filters niet toegepast: {filters}. De broninhoud wordt gecontroleerd.",
     "filters": {
@@ -617,7 +619,23 @@
         "read": "Lezen",
         "followup": "Vervolgvraag"
       },
-      "closeInspector": "Knooppuntdetails sluiten"
+      "closeInspector": "Knooppuntdetails sluiten",
+      "execution": {
+        "retrieved": "{count} resultaat opgehaald | {count} resultaten opgehaald",
+        "readProgress": "{read}/{total} pagina’s gelezen",
+        "verified": "{count} bevinding geverifieerd | {count} bevindingen geverifieerd",
+        "queryRewrite": "Zoekopdracht aangepast: {from} → {to}",
+        "passInput": "Op basis van {count} bron | Op basis van {count} bronnen",
+        "passFindings": "{count} bevinding verzameld | {count} bevindingen verzameld",
+        "readDecided": "{count} pagina geselecteerd om te lezen | {count} pagina’s geselecteerd om te lezen",
+        "readQuestion": "Te controleren: {question}",
+        "readOk": "Pagina gelezen",
+        "readFailed": "Lezen mislukt",
+        "readUnfinished": "Lezen niet voltooid",
+        "verifiedFindings": "Geverifieerde bevindingen",
+        "sourcePage": "Volledige pagina",
+        "sourceSnippet": "Zoekfragment"
+      }
     },
     "sources": {
       "empty": "Gevonden en geverifieerde webbronnen verschijnen hier.",

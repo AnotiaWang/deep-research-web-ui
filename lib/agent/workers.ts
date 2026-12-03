@@ -28,9 +28,11 @@ import type { ConfigAi } from '~~/shared/types/config'
 import type {
   ExtractionReasoningPassKind,
   ResearchLearning,
+  ResearchReadTarget,
 } from '~~/shared/types/research-session'
 import type { WebSearchResult } from '~~/shared/types/types'
 import { abortable, isAbortError, throwIfAborted } from '~~/shared/utils/abort'
+import { agentApiLimits } from '~~/shared/utils/agent-api'
 import { parseStreamingJson, removeJsonMarkdown, structuredOutputError } from '~~/shared/utils/json'
 import {
   applyReportRevision,
@@ -150,6 +152,7 @@ async function* runEvidenceWorker(
     )
   }
   const discovered = new Map<string, GraphSourceRef>()
+  const retrieved = new Set<string>()
   const outcome: WorkerNodeOutcome = {
     nodeId,
     parentNodeId,
@@ -185,6 +188,47 @@ async function* runEvidenceWorker(
     return [...discovered.values()]
   }
 
+  async function* readPages(
+    requests: Omit<ResearchReadTarget, 'status'>[],
+    passId?: string,
+  ): AsyncGenerator<AgentToolProgressEvent, WebSearchResult[]> {
+    if (!requests.length) return []
+    const targets = requests.map((request): ResearchReadTarget => ({
+      ...request,
+      question: request.question.slice(0, agentApiLimits.questionChars),
+      status: 'reading',
+    }))
+    yield { type: 'reading_source', nodeId, passId, urls: targets.map(({ url }) => url), targets }
+
+    // Publish each result on arrival while retaining request order for extraction.
+    const pages: (WebSearchResult | undefined)[] = []
+    const pending = new Map(
+      targets.map((target, index) => [
+        index,
+        reader.read(target).then((page) => ({ index, page })),
+      ]),
+    )
+    while (pending.size) {
+      const { index, page } = await Promise.race(pending.values())
+      pending.delete(index)
+      throwIfAborted(signal)
+      const accepted = page && allowedResult(page) ? page : undefined
+      pages[index] = accepted
+      const target = targets[index]!
+      yield {
+        type: 'read_target_complete',
+        nodeId,
+        passId,
+        target: {
+          ...target,
+          title: accepted?.title ?? target.title,
+          status: accepted ? 'ok' : 'failed',
+        },
+      }
+    }
+    return pages.filter(isSearchResult)
+  }
+
   let searchingWeb = false
   let readAttempted = explicitRead
   let repaired = false
@@ -210,10 +254,7 @@ async function* runEvidenceWorker(
           .filter((url): url is string => !!url && allowed(url) && !reader.hasReadAttempt(url))
           .slice(0, sourceReadLimits.perNode)
         outcome.readUrls = urls
-        if (urls.length) yield { type: 'reading_source', nodeId, urls }
-        fetched = (await Promise.all(urls.map((url) => reader.read({ url })))).filter(
-          isSearchResult,
-        )
+        fetched = yield* readPages(urls.map((url) => ({ url, question: input.researchGoal })))
       } else {
         if (!webSearchFunction || !plan) throw new Error('Web search is unavailable.')
         outcome.plan = plan
@@ -238,6 +279,9 @@ async function* runEvidenceWorker(
       }
       throwIfAborted(signal)
       fetched = fetched.filter(allowedResult)
+      if (!explicitRead) {
+        for (const { url } of fetched) retrieved.add(normalizeReadableUrl(url)!)
+      }
       reader.remember(fetched)
       outcome.limitations = [...new Set([...outcome.limitations, ...limitations])]
       yield {
@@ -245,6 +289,7 @@ async function* runEvidenceWorker(
         nodeId,
         results: recordSources(fetched),
         limitations: outcome.limitations,
+        ...(!explicitRead && { retrievedCount: retrieved.size }),
       }
       let results = fetched.filter((source) => !isCovered(source))
       if (fetched.length && !results.length) {
@@ -293,7 +338,17 @@ async function* runEvidenceWorker(
             yield part
           }
         }
-        yield { type: 'extracting', nodeId, passId, learningCount: outcome.learnings.length }
+        yield {
+          type: 'extracting',
+          nodeId,
+          passId,
+          learningCount: outcome.learnings.length,
+          pass: {
+            kind: passKind,
+            inputCount: results.length,
+            ...(passKind === 'rewrite' && { rewriteQuery: outcome.query }),
+          },
+        }
         for await (const event of parseStreamingJson(capture(), finalExtractionSchema, (value) =>
           Array.isArray(value.learnings),
         )) {
@@ -327,7 +382,18 @@ async function* runEvidenceWorker(
             ...new Set([...(outcome.extractedSourceHashes[url] ?? []), ...hashes]),
           ]
         }
-        yield { type: 'extracting', nodeId, passId, learningCount: outcome.learnings.length }
+        yield {
+          type: 'extracting',
+          nodeId,
+          passId,
+          learningCount: outcome.learnings.length,
+          pass: {
+            kind: passKind,
+            findingsCount: checked.assessment.findingsCount,
+            verifiedCount: checked.assessment.verifiedCount,
+            assessmentReason: checked.assessment.reason,
+          },
+        }
 
         if (
           reader.available &&
@@ -338,7 +404,7 @@ async function* runEvidenceWorker(
           readAttempted = true
           const urls = new Set<string>()
           const candidates = validated.readRequests
-            .flatMap(({ sourceId }) => {
+            .flatMap(({ sourceId, question }) => {
               const source = results[sourceId]
               const url = source && normalizeReadableUrl(source.url)
               if (
@@ -353,14 +419,11 @@ async function* runEvidenceWorker(
               )
                 return []
               urls.add(url)
-              return [source]
+              return [{ url: source.url, title: source.title, question }]
             })
             .slice(0, Math.min(sourceReadLimits.perNode, reader.remainingReads()))
           if (candidates.length) {
-            yield { type: 'reading_source', nodeId, urls: candidates.map(({ url }) => url) }
-            const pages = (await Promise.all(candidates.map((source) => reader.read(source))))
-              .filter(isSearchResult)
-              .filter(allowedResult)
+            const pages = yield* readPages(candidates, passId)
             if (pages.length) {
               yield {
                 type: 'search_complete',

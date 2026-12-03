@@ -1,10 +1,12 @@
 <script setup lang="ts">
+  import { normalizeQueryKey, searchPlanKey } from '~~/lib/core/research-blackboard'
   import type {
     AssistantMessagePart,
     ResearchGraphNode,
     ReportVersion,
   } from '~~/shared/types/agent-thread'
   import { toClientErrorMessage } from '~~/shared/utils/redact'
+  import type { SearchPlan } from '~~/shared/utils/search-plan'
   import { toSafeHttpUrl } from '~/utils/markdown'
 
   const props = defineProps<{
@@ -54,20 +56,28 @@
       linkedNodes.value.find(({ status }) => status === 'error' || status === 'no_evidence')?.id ??
       nodeId.value,
   )
-  const plans = computed(() =>
-    linkedNodes.value.flatMap(({ searchPlan }) => (searchPlan ? [searchPlan] : [])),
-  )
-  const queries = computed(() => {
+  const queryRows = computed(() => {
+    const rows = new Map<string, { key: string; query: string; plan?: SearchPlan }>()
+    const plannedQueries = new Set<string>()
+    for (const { searchPlan, searchQueries } of linkedNodes.value) {
+      if (!searchPlan) continue
+      const query = searchQueries?.[0] ?? searchPlan.query
+      const key = searchPlanKey({ ...searchPlan, query })
+      rows.set(key, { key, query, plan: searchPlan })
+      plannedQueries.add(normalizeQueryKey(query))
+    }
     const { tasks, query } = props.part.input
-    const plannedQueries = plans.value.map((plan) => plan.query)
-    if (!Array.isArray(tasks)) return typeof query === 'string' ? [query] : plannedQueries
-    return [
-      ...new Set([
-        ...plannedQueries,
-        ...tasks.flatMap((task) => (typeof task?.query === 'string' ? [task.query] : [])),
-      ]),
-    ]
+    const inputQueries = Array.isArray(tasks) ? tasks.map((task) => task?.query) : [query]
+    for (const input of inputQueries) {
+      if (typeof input !== 'string') continue
+      const key = normalizeQueryKey(input)
+      if (key && !plannedQueries.has(key) && !rows.has(key)) rows.set(key, { key, query: input })
+    }
+    return [...rows.values()]
   })
+  const queries = computed(() => [
+    ...new Map(queryRows.value.map(({ query }) => [normalizeQueryKey(query), query])).values(),
+  ])
   const sources = computed(() => {
     const results = new Map<string, { url: string; title?: string; read: boolean }>()
     for (const node of linkedNodes.value) {
@@ -208,20 +218,23 @@
       v-if="open"
       class="mt-1.5 mb-2 space-y-2 rounded-lg border border-[var(--ws-border)] bg-[var(--ws-surface-subtle)]/75 px-3 py-2.5 text-xs"
     >
-      <p v-for="query in queries" :key="query" class="break-words font-medium">{{ query }}</p>
       <div
-        v-for="plan in plans"
-        :key="`${plan.query}-${plan.timeRange}`"
-        class="flex flex-wrap gap-1.5"
+        v-for="{ key, query, plan } in queryRows"
+        :key="key"
+        class="flex flex-wrap items-center gap-x-1.5 gap-y-1"
       >
-        <UBadge v-if="plan.intent" color="neutral" variant="soft" size="sm">{{
-          $t(`searchPlan.intent.${plan.intent}`)
+        <span class="min-w-0 break-words font-medium">{{ query }}</span>
+        <UBadge v-if="plan?.intent === 'news'" color="neutral" variant="soft" size="sm">{{
+          $t('searchPlan.intent.news')
         }}</UBadge>
-        <UBadge v-if="plan.timeRange" color="neutral" variant="soft" size="sm">{{
+        <UBadge v-if="plan?.timeRange" color="neutral" variant="soft" size="sm">{{
           $t(`searchPlan.time.${plan.timeRange}`)
         }}</UBadge>
+        <UBadge v-if="plan?.startDate || plan?.endDate" color="neutral" variant="soft" size="sm">{{
+          $t('searchPlan.dateRange', { start: plan.startDate || '…', end: plan.endDate || '…' })
+        }}</UBadge>
         <UBadge
-          v-for="domain in plan.includeDomains"
+          v-for="domain in plan?.includeDomains"
           :key="domain"
           color="neutral"
           variant="soft"

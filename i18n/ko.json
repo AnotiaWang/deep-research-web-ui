@@ -2,6 +2,7 @@
   "language": "한국어",
   "modelThinking": "생각 중...",
   "modelThinkingComplete": "생각 완료",
+  "reasoningTruncated": "앞부분의 사고 과정은 생략했으며 최신 내용만 표시합니다.",
   "extractionReasoningPasses": {
     "initial": "초기 추출",
     "after_read": "출처를 읽은 후",
@@ -393,6 +394,7 @@
       "month": "최근 한 달",
       "year": "최근 일 년"
     },
+    "dateRange": "{start} ~ {end}",
     "rewritten": "검색어를 수정하여 한 번 재검색함",
     "limited": "검색 서비스가 적용하지 않은 필터: {filters}. 출처 내용을 확인합니다.",
     "filters": {
@@ -617,7 +619,23 @@
         "read": "본문 읽기",
         "followup": "추가 질문"
       },
-      "closeInspector": "노드 상세 정보 닫기"
+      "closeInspector": "노드 상세 정보 닫기",
+      "execution": {
+        "retrieved": "검색 결과 {count}건",
+        "readProgress": "본문 {read}/{total}페이지 읽음",
+        "verified": "검증 완료 {count}건",
+        "queryRewrite": "검색어 수정: {from} → {to}",
+        "passInput": "출처 {count}건 사용",
+        "passFindings": "발견 사항 {count}건 추출",
+        "readDecided": "읽을 페이지 {count}개 선택",
+        "readQuestion": "확인할 질문: {question}",
+        "readOk": "본문 읽음",
+        "readFailed": "읽기 실패",
+        "readUnfinished": "읽기 미완료",
+        "verifiedFindings": "검증된 발견 사항",
+        "sourcePage": "페이지 본문",
+        "sourceSnippet": "검색 요약"
+      }
     },
     "sources": {
       "empty": "연구 중 발견하고 검증한 웹 출처가 이곳에 정리됩니다.",

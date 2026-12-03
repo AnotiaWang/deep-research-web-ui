@@ -165,6 +165,21 @@ it('filters excluded domains, repairs invalid quotes once, and freezes filters a
     events.filter(({ type }) => type === 'extracting_reasoning').map(({ passKind }) => passKind),
     ['initial', 'repair', 'rewrite'],
   )
+  const passes = events.filter(({ type }) => type === 'extracting').map(({ pass }) => pass)
+  assert.deepEqual(passes[1], {
+    kind: 'initial',
+    findingsCount: 1,
+    verifiedCount: 0,
+    assessmentReason: 'unmatched_quotes',
+  })
+  assert.equal(passes[2]?.kind, 'repair')
+  assert.equal(passes[4]?.rewriteQuery, 'Focused project query')
+  assert.deepEqual(
+    events
+      .filter(({ type }) => type === 'search_complete')
+      .map(({ retrievedCount }) => retrievedCount),
+    [1, 1],
+  )
   assert.equal(
     prompts.some((prompt) => prompt.includes(excludedUrl)),
     false,
@@ -183,32 +198,58 @@ it('filters excluded domains, repairs invalid quotes once, and freezes filters a
 it('extracts only freshly read pages while retaining both passes and billable URLs', async () => {
   const otherUrl = 'https://example.com/other'
   const prompts = mockModel(
-    extraction([evidence], { readRequests: [{ sourceId: 0, question: 'Were there pilots?' }] }),
+    extraction([evidence], {
+      readRequests: [
+        { sourceId: 0, question: 'Were there pilots?' },
+        { sourceId: 1, question: 'Can we cross-check the pilots?' },
+      ],
+    }),
     extraction([{ url, learning: 'There were five pilots.', quote: fullPage }]),
   )
-  const events = await collect(
-    runSearchWorker(input, {
-      ...deps,
-      webSearchFunction: async () => [
-        { url, content: snippet },
-        { url: otherUrl, content: 'Another snippet was discovered.' },
-      ],
-      readSource: async (address) => ({ url: address, content: fullPage }),
-    }),
-  )
+  const page = Promise.withResolvers<{ url: string; content: string }>()
+  const events: AgentToolProgressEvent[] = []
+  for await (const event of runSearchWorker(input, {
+    ...deps,
+    webSearchFunction: async () => [
+      { url, content: snippet },
+      { url: otherUrl, content: 'Another snippet was discovered.' },
+    ],
+    readSource: async (address) => (address === url ? page.promise : undefined),
+  })) {
+    events.push(event)
+    if (event.type === 'read_target_complete' && event.target.status === 'failed')
+      page.resolve({ url, content: fullPage })
+  }
   assert.equal(prompts.length, 2)
   assert.match(prompts[0]!, new RegExp(snippet))
   assert.match(prompts[1]!, new RegExp(fullPage))
   assert.ok(!prompts[1]?.includes(snippet) && !prompts[1]?.includes(otherUrl))
   assert.match(prompts[1]!, /Were there pilots/)
-  assert.ok(events.some(({ type }) => type === 'reading_source'))
+  const reading = events.find(({ type }) => type === 'reading_source')
+  assert.equal(reading?.passId, '1')
+  assert.deepEqual(
+    reading?.targets?.map(({ question, status }) => [question, status]),
+    [
+      ['Were there pilots?', 'reading'],
+      ['Can we cross-check the pilots?', 'reading'],
+    ],
+  )
+  assert.deepEqual(
+    events
+      .filter(({ type }) => type === 'read_target_complete')
+      .map(({ target }) => [target.url, target.status]),
+    [
+      [otherUrl, 'failed'],
+      [url, 'ok'],
+    ],
+  )
   assert.ok(
     events.some(
       (event) => event.type === 'extracting_reasoning' && event.passKind === 'after_read',
     ),
   )
   const done = events.find(({ type }) => type === 'worker_complete')!
-  assert.deepEqual(done.outcome.readUrlsAttempted, [url])
+  assert.deepEqual(done.outcome.readUrlsAttempted, [url, otherUrl])
   assert.equal(done.outcome.extractedSourceHashes[url]?.length, 2)
   assert.deepEqual(
     done.outcome.discoveredSources.map(({ url, sourceType }) => [url, sourceType]),
@@ -284,6 +325,10 @@ it('focuses direct reads, skips failed pages, and excludes redirects to out-of-s
     async () => ({ url, finalUrl: excludedUrl, content: fullPage }),
   ]) {
     const failed = await collect(runReadSourcesWorker(read, { ...deps, readSource }))
+    assert.equal(
+      failed.find(({ type }) => type === 'read_target_complete')?.target.status,
+      'failed',
+    )
     assert.equal(
       failed.find(({ type }) => type === 'worker_complete')?.outcome.status,
       'no_evidence',

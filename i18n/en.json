@@ -2,6 +2,7 @@
   "language": "English",
   "modelThinking": "Thinking...",
   "modelThinkingComplete": "Thinking complete",
+  "reasoningTruncated": "Earlier reasoning was omitted. Only the latest portion is shown.",
   "extractionReasoningPasses": {
     "initial": "Initial extraction",
     "after_read": "After reading sources",
@@ -393,6 +394,7 @@
       "month": "Past month",
       "year": "Past year"
     },
+    "dateRange": "{start} – {end}",
     "rewritten": "Retried with a revised query",
     "limited": "The search provider did not apply these filters: {filters}. Source contents will be checked.",
     "filters": {
@@ -617,7 +619,23 @@
         "read": "Reading",
         "followup": "Follow-up"
       },
-      "closeInspector": "Close node details"
+      "closeInspector": "Close node details",
+      "execution": {
+        "retrieved": "{count} result retrieved | {count} results retrieved",
+        "readProgress": "{read}/{total} pages read",
+        "verified": "{count} finding verified | {count} findings verified",
+        "queryRewrite": "Query revised: {from} → {to}",
+        "passInput": "Based on {count} source | Based on {count} sources",
+        "passFindings": "{count} finding extracted | {count} findings extracted",
+        "readDecided": "{count} page selected for reading | {count} pages selected for reading",
+        "readQuestion": "What to check: {question}",
+        "readOk": "Page read",
+        "readFailed": "Read failed",
+        "readUnfinished": "Read unfinished",
+        "verifiedFindings": "Verified findings",
+        "sourcePage": "Full page",
+        "sourceSnippet": "Search snippet"
+      }
     },
     "sources": {
       "empty": "Discovered and verified web sources will appear here.",

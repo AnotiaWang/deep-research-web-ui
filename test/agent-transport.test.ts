@@ -646,6 +646,42 @@ it('posts both core request bodies as JSON and reads the same SSE events using t
   }
 })
 
+it('forwards read targets and partial extraction facts through the browser SSE transport', async () => {
+  const nodeId = '0-1'
+  const url = 'https://example.com/source'
+  const target = { url, question: 'How was this measured?', status: 'reading' } as const
+  const progress: AgentToolProgressEvent[] = [
+    { type: 'reading_source', nodeId, urls: [url], targets: [target] },
+    { type: 'read_target_complete', nodeId, target: { ...target, status: 'ok' } },
+    {
+      type: 'extracting',
+      nodeId,
+      passId: '1',
+      learningCount: 0,
+      pass: { kind: 'initial', inputCount: 1 },
+    },
+  ]
+  const server = serverTransport(async () => sse(...progress))
+  const events = await collect(
+    server.runTool({
+      toolName: 'read_sources',
+      input: {
+        nodeId,
+        parentNodeId: '0',
+        rootQuery: 'Research',
+        researchGoal: target.question,
+        language: 'en',
+        urls: [url],
+        scopeConstraints: { excludeDomains: [], scopeNotes: [], searchConstraints: {}, version: 1 },
+        coveredSourceHashes: {},
+        attemptedReadUrls: [],
+      },
+      signal: new AbortController().signal,
+    }),
+  )
+  assert.deepEqual(events, progress)
+})
+
 it('cancels rejected responses and only prompts for HTTP 401', async () => {
   let prompted = 0
   let cancelled = 0

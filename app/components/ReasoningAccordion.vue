@@ -7,10 +7,13 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
 
   const STREAM_THROTTLE_MS = 60
   const STICKY_BOTTOM_THRESHOLD_PX = 24
+  const LEGACY_TRUNCATION_SUFFIX = '\n[Truncated]'
 
   const props = defineProps<{
     loading?: boolean
     label?: string
+    truncated?: boolean
+    legacyTruncation?: boolean
   }>()
 
   const modelValue = defineModel<string>()
@@ -77,9 +80,17 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
     },
   )
 
+  const hasLegacyMarker = computed(
+    () => props.legacyTruncation && renderedText.value.endsWith(LEGACY_TRUNCATION_SUFFIX),
+  )
+  const displayText = computed(() =>
+    hasLegacyMarker.value
+      ? renderedText.value.slice(0, -LEGACY_TRUNCATION_SUFFIX.length)
+      : renderedText.value,
+  )
   const previewText = computed(() => {
     if (isOpen.value || !props.loading) return ''
-    return extractReasoningPreview(renderedText.value)
+    return extractReasoningPreview(displayText.value)
   })
 
   watch(
@@ -127,7 +138,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
 </script>
 
 <template>
-  <div v-if="modelValue" class="min-w-0">
+  <div v-if="modelValue || truncated" class="min-w-0">
     <button
       type="button"
       class="flex max-w-full cursor-pointer items-center gap-1.5 rounded-md py-1 text-left text-xs text-[var(--ws-ink-muted)] transition-colors hover:text-[var(--ws-ink)]"
@@ -172,8 +183,11 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       class="max-h-96 overflow-y-auto border-l border-[var(--ws-border-strong)] bg-[var(--ws-surface-subtle)]/40 py-1.5 pl-3 focus-visible:outline focus-visible:outline-[var(--ws-border-strong)]"
       @scroll.passive="handleExpandedScroll"
     >
+      <p v-if="truncated || hasLegacyMarker" class="mb-1.5 text-xs text-[var(--ws-ink-muted)]">
+        {{ $t('reasoningTruncated') }}
+      </p>
       <p class="whitespace-pre-wrap break-words text-xs leading-5 text-[var(--ws-ink-secondary)]">
-        {{ renderedText }}
+        {{ displayText }}
       </p>
     </div>
   </div>

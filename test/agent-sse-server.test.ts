@@ -462,6 +462,14 @@ it('streams search worker progress and verified evidence through the real tool h
     events.map(({ type }) => type),
     ['searching', 'search_complete', 'extracting', 'extracting', 'worker_complete'],
   )
+  assert.equal(events[1].retrievedCount, 1)
+  assert.deepEqual(events[2].pass, { kind: 'initial', inputCount: 1 })
+  assert.deepEqual(events[3].pass, {
+    kind: 'initial',
+    findingsCount: 1,
+    verifiedCount: 1,
+    assessmentReason: 'verified',
+  })
   assert.equal(events.at(-1).outcome.status, 'verified')
   assert.equal(events.at(-1).outcome.learnings[0].evidence.excerpt, quote)
 })

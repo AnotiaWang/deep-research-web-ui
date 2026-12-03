@@ -34,8 +34,9 @@ import {
   type WorkerNodeOutcome,
 } from '~~/shared/types/agent-thread'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
+import type { ExtractionReasoningPass } from '~~/shared/types/research-session'
 import { isAbortError, isTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
-import { searchLanguageSchema } from '~~/shared/utils/agent-api'
+import { agentApiLimits, searchLanguageSchema } from '~~/shared/utils/agent-api'
 import { createRuntimeId } from '~~/shared/utils/id'
 import { normalizeReadableUrl } from '~~/shared/utils/source-url'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
@@ -95,8 +96,36 @@ class UserStopError extends Error {
 
 const now = () => new Date().toISOString()
 const cloneThread = (thread: ResearchThread) => JSON.parse(JSON.stringify(thread)) as ResearchThread
-const MAX_REASONING_PASS_CHARS = 8_000
-const REASONING_TRUNCATION_MARKER = '\n[Truncated]'
+const REASONING_BOUNDARY_LOOKAHEAD = 256
+const REASONING_PUBLISH_INTERVAL_MS = 50
+const UNSEGMENTED_SCRIPT =
+  /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Thai}|\p{Script=Lao}|\p{Script=Khmer}|\p{Script=Myanmar}/u
+let reasoningSegmenter: Intl.Segmenter | undefined
+
+function reasoningTailStart(text: string, minimum: number): number | undefined {
+  if (/\s/u.test(text[minimum - 1]!) && text.slice(minimum - 1, minimum + 1) !== '\r\n')
+    return minimum
+
+  const window = text.slice(minimum, minimum + REASONING_BOUNDARY_LOOKAHEAD)
+  const newline = /\r\n|[\n\r\u2028\u2029]/u.exec(window)
+  if (newline) return minimum + newline.index + newline[0].length
+  const space = window.search(/\s/u)
+  if (space >= 0) return minimum + space + 1
+
+  if (UNSEGMENTED_SCRIPT.test(window)) {
+    // Include context before the cut so it doesn't become an artificial word boundary.
+    const contextStart = Math.max(0, minimum - 32)
+    const context = text.slice(contextStart, minimum + REASONING_BOUNDARY_LOOKAHEAD)
+    reasoningSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'word' })
+    for (const { index } of reasoningSegmenter.segment(context)) {
+      if (contextStart + index >= minimum) return contextStart + index
+    }
+  }
+
+  const remainderStart = minimum + window.length
+  const distantSpace = text.slice(remainderStart).search(/\s/u)
+  if (distantSpace >= 0) return remainderStart + distantSpace + 1
+}
 
 function setToolResult(
   part: ToolPart,
@@ -140,12 +169,20 @@ export function createAgentLoop(
   let blackboard = hydrateResearchBlackboard(thread.blackboard)
   const limit = pLimit(Math.max(1, Math.floor(options.toolConcurrency ?? 2)))
   const maxTurns = Math.max(0, Math.floor(options.maxTurnsPerRun ?? 24))
+  const skippingReasoningWord = new WeakSet<ExtractionReasoningPass>()
   let checkpointTail = Promise.resolve()
   let activeRun: Promise<void> | undefined
   let step: AbortController | undefined
   let stopRequested = false
+  let reasoningPublishTimer: ReturnType<typeof setTimeout> | undefined
   const activeReport = () => thread.reports.find(({ id }) => id === thread.activeReportId)
-  const publish = () => callbacks.onStateChange(cloneThread(thread))
+  function publish() {
+    if (reasoningPublishTimer !== undefined) {
+      clearTimeout(reasoningPublishTimer)
+      reasoningPublishTimer = undefined
+    }
+    callbacks.onStateChange(cloneThread(thread))
+  }
 
   function checkpoint() {
     thread.updatedAt = now()
@@ -430,6 +467,40 @@ export function createAgentLoop(
     return tasks
   }
 
+  function reasoningPass(
+    node: ResearchGraphNode,
+    id: string,
+    kind: ExtractionReasoningPass['kind'],
+  ) {
+    const passes = (node.reasoningPasses ??= [])
+    const existing = passes.find((pass) => pass.id === id)
+    if (existing) return existing
+    const pass: ExtractionReasoningPass = { id, kind, content: '', truncated: false }
+    passes.push(pass)
+    return pass
+  }
+
+  function appendWorkerReasoning(pass: ExtractionReasoningPass, delta: string) {
+    if (skippingReasoningWord.has(pass)) {
+      const boundary = delta.search(/\s/u)
+      if (boundary < 0) return
+      skippingReasoningWord.delete(pass)
+      delta = delta.slice(boundary + 1)
+    }
+    const limit = agentApiLimits.reasoningChars
+    if (pass.content.length + delta.length <= limit) {
+      pass.content += delta
+      return
+    }
+
+    // A large delta can supply the entire tail without copying the previous window into it.
+    const text = delta.length > limit + 32 ? delta : pass.content + delta
+    const start = reasoningTailStart(text, text.length - limit)
+    pass.truncated = true
+    pass.content = start === undefined ? '' : text.slice(start)
+    if (start === undefined) skippingReasoningWord.add(pass)
+  }
+
   function applyWorkerProgress(job: EvidenceTask, event: AgentToolProgressEvent) {
     const { part, node } = job
     node.updatedAt = now()
@@ -438,6 +509,8 @@ export function createAgentLoop(
         node.status = 'searching'
         node.searchPlan = event.searchPlan
         node.searchAttempt = event.attempt
+        if (node.searchQueries?.at(-1) !== event.query)
+          (node.searchQueries ??= []).push(event.query)
         node.label = event.query
         part.progress = { ...part.progress, stage: 'searching', detail: event.query }
         break
@@ -445,35 +518,36 @@ export function createAgentLoop(
         node.status = 'reading'
         node.readUrls = [...new Set([...(node.readUrls ?? []), ...event.urls])]
         part.progress = { ...part.progress, stage: 'reading_source', detail: event.urls.join(', ') }
+        if (event.targets) {
+          const scope = event.passId
+            ? node.reasoningPasses?.find(({ id }) => id === event.passId)
+            : node
+          if (scope) scope.readTargets = event.targets.map((target) => ({ ...target }))
+        }
         break
+      case 'read_target_complete': {
+        const targets = event.passId
+          ? node.reasoningPasses?.find(({ id }) => id === event.passId)?.readTargets
+          : node.readTargets
+        const target = targets?.find(({ url }) => url === event.target.url)
+        if (target) Object.assign(target, event.target)
+        break
+      }
       case 'search_complete':
         node.discoveredSources = event.results
         node.searchLimitations = event.limitations
+        if (event.retrievedCount !== undefined) node.retrievedCount = event.retrievedCount
         break
       case 'extracting':
         node.status = 'extracting'
+        node.workerVerifiedCount = event.learningCount
+        if (event.pass)
+          Object.assign(reasoningPass(node, event.passId, event.pass.kind), event.pass)
         part.progress = { ...part.progress, stage: 'extracting' }
         break
-      case 'extracting_reasoning': {
-        const passes = (node.reasoningPasses ??= [])
-        let pass = passes.find(({ id }) => id === event.passId)
-        if (!pass) {
-          pass = { id: event.passId, kind: event.passKind, content: '' }
-          passes.push(pass)
-        }
-        if (!pass.content.endsWith(REASONING_TRUNCATION_MARKER)) {
-          const remaining = MAX_REASONING_PASS_CHARS - pass.content.length
-          if (event.delta.length <= remaining) pass.content += event.delta
-          else {
-            const head = pass.content + event.delta.slice(0, remaining)
-            pass.content =
-              head
-                .slice(0, MAX_REASONING_PASS_CHARS - REASONING_TRUNCATION_MARKER.length)
-                .replace(/[\uD800-\uDBFF]$/, '') + REASONING_TRUNCATION_MARKER
-          }
-        }
+      case 'extracting_reasoning':
+        appendWorkerReasoning(reasoningPass(node, event.passId, event.passKind), event.delta)
         break
-      }
       case 'worker_error':
         node.status = 'error'
         node.error = event.message
@@ -481,7 +555,10 @@ export function createAgentLoop(
         break
     }
     callbacks.onToolEvent?.(part.callId, event)
-    publish()
+    // Reasoning deltas can arrive faster than the UI can use full thread snapshots.
+    if (event.type === 'extracting_reasoning')
+      reasoningPublishTimer ??= setTimeout(publish, REASONING_PUBLISH_INTERVAL_MS)
+    else publish()
   }
 
   async function runEvidenceBatch(
@@ -614,6 +691,7 @@ export function createAgentLoop(
           node.searchFailureReason = outcome.searchFailureReason
           node.error = outcome.error
         }
+        delete node.workerVerifiedCount
         const wasAborted = aborted.has(job) || (signal.aborted && !outcome)
         if (wasAborted && !outcome?.learnings.length) {
           node.status = 'interrupted'

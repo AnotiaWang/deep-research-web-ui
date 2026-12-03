@@ -2,6 +2,7 @@
   "language": "中文",
   "modelThinking": "思考中...",
   "modelThinkingComplete": "思考完毕",
+  "reasoningTruncated": "前文较长，已省略较早的思考内容，仅保留最新部分。",
   "extractionReasoningPasses": {
     "initial": "初次提取",
     "after_read": "阅读来源后",
@@ -393,6 +394,7 @@
       "month": "近一月",
       "year": "近一年"
     },
+    "dateRange": "{start} 至 {end}",
     "rewritten": "已改写重查一次",
     "limited": "当前搜索服务未应用这些过滤条件：{filters}。将根据来源内容核查。",
     "filters": {
@@ -617,7 +619,23 @@
         "read": "精读",
         "followup": "追问"
       },
-      "closeInspector": "关闭节点详情"
+      "closeInspector": "关闭节点详情",
+      "execution": {
+        "retrieved": "检索 {count} 条",
+        "readProgress": "精读 {read}/{total} 页",
+        "verified": "核验通过 {count} 条",
+        "queryRewrite": "查询改写：{from} → {to}",
+        "passInput": "基于 {count} 条来源",
+        "passFindings": "提取 {count} 条发现",
+        "readDecided": "决定精读 {count} 页",
+        "readQuestion": "追问：{question}",
+        "readOk": "已精读",
+        "readFailed": "读取失败",
+        "readUnfinished": "读取未完成",
+        "verifiedFindings": "已核验发现",
+        "sourcePage": "整页精读",
+        "sourceSnippet": "搜索摘要"
+      }
     },
     "sources": {
       "empty": "研究过程中发现与核验的网页信源将在此汇总。",

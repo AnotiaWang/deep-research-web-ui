@@ -1,5 +1,9 @@
 import type { OrchestratorExecutionMode } from '~~/shared/types/config'
-import type { ExtractionReasoningPass, ResearchLearning } from '~~/shared/types/research-session'
+import type {
+  ExtractionReasoningPass,
+  ResearchLearning,
+  ResearchReadTarget,
+} from '~~/shared/types/research-session'
 import type { SearchAssessment } from '~~/shared/utils/search-assessment'
 import type { SearchFailureReason } from '~~/shared/utils/search-failure'
 import type { SearchConstraints, SearchLimitation, SearchPlan } from '~~/shared/utils/search-plan'
@@ -247,6 +251,10 @@ export interface ResearchGraphNode {
   searchPlan?: SearchPlan
   readUrls?: string[]
   searchAttempt?: number
+  searchQueries?: string[]
+  retrievedCount?: number
+  workerVerifiedCount?: number
+  readTargets?: ResearchReadTarget[]
   searchLimitations?: SearchLimitation[]
   searchAssessment?: SearchAssessment
   reasoningPasses?: ExtractionReasoningPass[]
@@ -355,9 +363,23 @@ export type AgentToolProgressEvent =
       nodeId: string
       results: GraphSourceRef[]
       limitations: SearchLimitation[]
+      retrievedCount?: number
     }
-  | { type: 'reading_source'; nodeId: string; urls: string[] }
-  | { type: 'extracting'; nodeId: string; passId: string; learningCount: number }
+  | {
+      type: 'reading_source'
+      nodeId: string
+      urls: string[]
+      passId?: string
+      targets?: ResearchReadTarget[]
+    }
+  | { type: 'read_target_complete'; nodeId: string; passId?: string; target: ResearchReadTarget }
+  | {
+      type: 'extracting'
+      nodeId: string
+      passId: string
+      learningCount: number
+      pass?: Omit<ExtractionReasoningPass, 'id' | 'content' | 'truncated' | 'readTargets'>
+    }
   | {
       type: 'extracting_reasoning'
       nodeId: string

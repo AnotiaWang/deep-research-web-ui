@@ -17,6 +17,7 @@ import type {
   ReasoningProviderMetadata,
   ResearchThread,
 } from '~~/shared/types/agent-thread'
+import { agentApiLimits } from '~~/shared/utils/agent-api'
 
 const url = 'https://example.com/evidence'
 const createdAt = '2026-01-01T00:00:00Z'
@@ -538,19 +539,29 @@ it('does not reallocate a dispatched read quota when the worker disconnects befo
   assert.equal(controller.getThread().status, 'completed')
 })
 
-it('caps each streamed reasoning pass before checkpointing and preserves subsequent passes', async () => {
-  const { controller, checkpoints } = setup(
+it('retains the latest reasoning at word boundaries, including after a very large delta', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const limit = agentApiLimits.reasoningChars
+  const exact = 'line\n'.repeat(limit / 5)
+  const deltaSnapshots: ResearchThread[] = []
+  const { controller, checkpoints, states } = setup(
     makeThread(),
     [[complete([search('search', 'first')])], [complete([], 'Done.')]],
     async function* (req) {
       assert.equal(req.toolName, 'research_search')
       for (const [passId, passKind, delta] of [
-        ['1', 'initial', 'a'.repeat(7_995)],
-        ['1', 'initial', 'b'.repeat(100_000)],
-        ['1', 'initial', 'This delta must be ignored for storage.'],
-        ['2', 'after_read', 'Separate short pass.'],
+        ['1', 'initial', exact],
+        ['1', 'initial', 'Newest line'],
+        ['1', 'initial', ' and then another line'],
+        ['2', 'after_read', '中文内容🪄'.repeat(limit / 5)],
+        ['2', 'after_read', '继续推理'],
+        ['3', 'repair', 'x'.repeat(limit * 2)],
+        ['3', 'repair', 'continuation'],
+        ['3', 'repair', ' Latest complete words'],
       ] as const) {
         yield { type: 'extracting_reasoning', nodeId: req.input.nodeId, passId, passKind, delta }
+        deltaSnapshots.push(controller.getThread())
+        if (delta === 'Newest line') t.mock.timers.tick(50)
       }
       yield workerOutcome(req)
     },
@@ -558,10 +569,90 @@ it('caps each streamed reasoning pass before checkpointing and preserves subsequ
   await controller.sendMessage('Start')
 
   assert.equal(controller.getThread().status, 'completed')
+  const streamed = deltaSnapshots.flatMap(({ graph }) => graph.nodes[1]?.reasoningPasses ?? [])
+  assert.ok(streamed.some(({ content, truncated }) => content === exact && !truncated))
+  assert.ok(streamed.some(({ content }) => content.endsWith('Newest line')))
+  assert.ok(streamed.every(({ content }) => content.length <= limit && content.isWellFormed()))
+  assert.ok(streamed.every(({ content }) => !content.includes('[Truncated]')))
+  assert.equal(
+    states.some(({ graph }) => graph.nodes[1]?.reasoningPasses?.[0]?.content === exact),
+    false,
+  )
+  assert.ok(
+    states.some(({ graph }) =>
+      graph.nodes[1]?.reasoningPasses?.[0]?.content.endsWith('Newest line'),
+    ),
+  )
   const passes = checkpoints.at(-1)?.graph.nodes[1]?.reasoningPasses
-  assert.equal(passes?.[0]?.content.length, 8_000)
-  assert.match(passes![0]!.content, /^a+\n\[Truncated\]$/)
-  assert.equal(passes?.[1]?.content, 'Separate short pass.')
+  assert.match(passes![0]!.content, /^(?:line\n)+Newest line and then another line$/)
+  assert.match(passes![1]!.content, /继续推理$/)
+  assert.equal(passes?.[2]?.content, 'Latest complete words')
+  assert.ok(passes?.every(({ truncated }) => truncated))
+})
+
+it('retains live pass facts and actual query history when the final worker outcome arrives', async () => {
+  const target = { url, question: 'What does the report verify?', status: 'reading' } as const
+  const { controller, checkpoints, states } = setup(
+    makeThread(),
+    [[complete([search('search', 'first')])], [complete([], 'Done.')]],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      const { nodeId, plan } = req.input
+      const pass = { kind: 'initial', inputCount: 2 } as const
+      yield { type: 'searching', nodeId, query: plan.query, searchPlan: plan, attempt: 1 }
+      yield { type: 'search_complete', nodeId, results: [], limitations: [], retrievedCount: 2 }
+      yield { type: 'extracting', nodeId, passId: '1', learningCount: 0, pass }
+      yield {
+        type: 'extracting',
+        nodeId,
+        passId: '1',
+        learningCount: 0,
+        pass: {
+          kind: 'initial',
+          findingsCount: 1,
+          verifiedCount: 0,
+          assessmentReason: 'unmatched_quotes',
+        },
+      }
+      yield { type: 'reading_source', nodeId, passId: '1', urls: [url], targets: [target] }
+      yield {
+        type: 'read_target_complete',
+        nodeId,
+        passId: '1',
+        target: { ...target, status: 'failed' },
+      }
+      yield {
+        type: 'searching',
+        nodeId,
+        query: 'revised',
+        searchPlan: { ...plan, query: 'revised' },
+        attempt: 2,
+      }
+      yield {
+        type: 'extracting',
+        nodeId,
+        passId: '2',
+        learningCount: 1,
+        pass: { kind: 'rewrite', inputCount: 1, verifiedCount: 1, rewriteQuery: 'revised' },
+      }
+      yield workerOutcome(req)
+    },
+  )
+  await controller.sendMessage('Start')
+  assert.ok(
+    states.some(
+      ({ graph }) => graph.nodes[1]?.reasoningPasses?.[0]?.readTargets?.[0]?.status === 'reading',
+    ),
+  )
+  assert.ok(states.some(({ graph }) => graph.nodes[1]?.workerVerifiedCount === 1))
+  const saved = checkpoints.at(-1)!.graph.nodes[1]!
+  assert.deepEqual(saved.searchQueries, ['first', 'revised'])
+  assert.equal(saved.retrievedCount, 2)
+  assert.equal(saved.reasoningPasses?.[0]?.inputCount, 2)
+  assert.equal(saved.reasoningPasses?.[0]?.findingsCount, 1)
+  assert.deepEqual(saved.reasoningPasses?.[0]?.readTargets, [{ ...target, status: 'failed' }])
+  assert.equal(saved.reasoningPasses?.[1]?.rewriteQuery, 'revised')
+  assert.deepEqual(saved.learningIndices, [1])
 })
 
 it('commits all evidence siblings before awaiting the first evidence checkpoint', async () => {
