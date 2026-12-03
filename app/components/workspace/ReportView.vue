@@ -519,6 +519,7 @@
             :previous="previousReport.markdown"
             :current="markdown"
             :learnings="learnings"
+            @click="handleReportClick"
           />
           <article
             v-show="!comparing"

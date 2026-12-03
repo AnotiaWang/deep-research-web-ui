@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { useEventListener, useResizeObserver } from '@vueuse/core'
+  import { onClickOutside, useEventListener, useResizeObserver } from '@vueuse/core'
 
   const props = defineProps<{
     headings: ReadonlyArray<{ id: string; level: number; label: string; element: HTMLElement }>
@@ -10,6 +10,7 @@
   const active = ref<string>()
   const open = ref(false)
   const panelId = useId()
+  const outline = useTemplateRef<HTMLElement>('outline')
   const trigger = useTemplateRef<{ $el: HTMLButtonElement }>('trigger')
   let frame: number | undefined
 
@@ -39,19 +40,38 @@
     if (frame !== undefined) cancelAnimationFrame(frame)
   })
 
-  function close(event: KeyboardEvent) {
-    if (!open.value) return
-    event.stopPropagation()
+  onClickOutside(outline, () => {
     open.value = false
-    trigger.value?.$el.focus()
+  })
+
+  useEventListener(
+    'keydown',
+    (event) => {
+      if (
+        event.key !== 'Escape' ||
+        event.isComposing ||
+        !open.value ||
+        !outline.value?.offsetParent
+      )
+        return
+      event.preventDefault()
+      open.value = false
+      trigger.value?.$el.focus({ preventScroll: true })
+    },
+    { capture: true },
+  )
+
+  function navigate(element: HTMLElement) {
+    open.value = false
+    emit('navigate', element)
   }
 </script>
 
 <template>
   <nav
+    ref="outline"
     :aria-label="$t('workspace.report.outline')"
     class="absolute end-3 top-2 z-10 flex max-w-[calc(100%-1.5rem)] flex-col items-end sm:end-5"
-    @keydown.esc="close"
   >
     <UButton
       ref="trigger"
@@ -77,7 +97,7 @@
           class="block w-full rounded-sm border-s-2 border-transparent px-2 py-1.5 text-start text-xs wrap-anywhere text-[var(--ws-ink-secondary)] hover:bg-[var(--ws-surface-hover)] aria-[current=location]:border-[var(--ws-accent-verified)] aria-[current=location]:bg-[var(--ws-surface-subtle)] aria-[current=location]:font-medium aria-[current=location]:text-[var(--ws-ink)]"
           :class="heading.level === 3 && 'ps-5'"
           :aria-current="heading.id === active ? 'location' : undefined"
-          @click="emit('navigate', heading.element)"
+          @click="navigate(heading.element)"
         >
           {{ heading.label }}
         </button>

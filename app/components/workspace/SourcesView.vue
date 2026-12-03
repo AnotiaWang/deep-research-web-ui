@@ -153,6 +153,7 @@
         v-model="query"
         size="xs"
         icon="i-lucide-search"
+        class="w-full sm:w-48"
         :aria-label="$t('workspace.sources.searchPlaceholder')"
         :placeholder="$t('workspace.sources.searchPlaceholder')"
       />
@@ -178,7 +179,7 @@
             :href="source.href"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex max-w-full items-center gap-1.5 text-[13px] font-medium break-all text-[var(--ws-ink)] hover:underline"
+            class="inline-flex max-w-full items-center gap-1.5 text-[13px] font-medium wrap-anywhere text-[var(--ws-ink)] hover:underline"
           >
             {{ source.title || source.domain || source.url }}
             <UIcon
@@ -186,7 +187,7 @@
               class="size-3.5 shrink-0 text-[var(--ws-ink-muted)]"
             />
           </a>
-          <p v-else class="text-[13px] font-medium break-all">{{
+          <p v-else class="text-[13px] font-medium wrap-anywhere">{{
             source.title || source.domain || source.url
           }}</p>
           <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ws-ink-muted)]">

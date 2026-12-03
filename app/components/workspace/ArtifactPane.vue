@@ -214,7 +214,7 @@
     />
     <EvidenceSheet
       :open="evidenceOpen"
-      :wide="visible && paneWidth >= 640"
+      :wide="visible && paneWidth >= 540 && !(activeTab === 'graph' && selectedNodeId)"
       :learnings="learnings"
       :cited-indices="citedIndices"
       :selected-index="selectedEvidenceIndex"

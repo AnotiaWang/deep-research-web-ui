@@ -130,7 +130,7 @@
     v-bind="drawerProps"
     :class="
       wide &&
-      'absolute right-3 bottom-3 z-30 flex max-h-[min(58%,28rem)] w-[min(22rem,45%)] flex-col overflow-hidden rounded-xl border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] shadow-lg'
+      'absolute right-3 bottom-3 z-30 flex max-h-[min(58%,28rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col overflow-hidden rounded-xl border border-[var(--ws-border-strong)] bg-[var(--ws-surface)] shadow-lg'
     "
   >
     <template #[slotName]>

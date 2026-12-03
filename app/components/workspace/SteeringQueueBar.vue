@@ -64,7 +64,7 @@
       <li
         v-for="(item, index) in steeringQueue"
         :key="item.id"
-        class="flex min-w-0 items-start gap-2 rounded-md border border-[var(--ws-border)] bg-[var(--ws-surface)]/90 px-2.5 py-1.5 text-xs"
+        class="flex min-w-0 items-center gap-2 rounded-md border border-[var(--ws-border)] bg-[var(--ws-surface)]/90 px-2.5 py-1.5 text-xs"
       >
         <span class="font-mono tabular-nums text-[var(--ws-ink-muted)]">{{ index + 1 }}.</span>
         <template v-if="editingId === item.id">
@@ -79,7 +79,7 @@
           />
           <button
             type="button"
-            class="inline-flex"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--ws-surface-subtle)]"
             :aria-label="$t('workspace.steering.save')"
             :title="$t('workspace.steering.save')"
             :disabled="disabled || !draft.trim()"
@@ -88,7 +88,7 @@
           /></button>
           <button
             type="button"
-            class="inline-flex"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--ws-surface-subtle)]"
             :aria-label="$t('common.cancel')"
             :title="$t('common.cancel')"
             @click="editingId = undefined"
@@ -103,7 +103,7 @@
           >
           <button
             type="button"
-            class="inline-flex text-[var(--ws-accent-pending)] hover:text-[var(--ws-ink)] focus-visible:outline-2 focus-visible:outline-[var(--ws-accent-run)] disabled:opacity-40"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--ws-accent-pending)] hover:bg-[var(--ws-surface-subtle)] hover:text-[var(--ws-ink)] focus-visible:outline-2 focus-visible:outline-[var(--ws-accent-run)] disabled:opacity-40"
             :aria-label="$t('workspace.steering.interruptItemNow')"
             :title="$t('workspace.steering.interruptItemNow')"
             :disabled="disabled"
@@ -113,7 +113,7 @@
           </button>
           <button
             type="button"
-            class="inline-flex text-[var(--ws-ink-secondary)] hover:text-[var(--ws-ink)]"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--ws-ink-secondary)] hover:bg-[var(--ws-surface-subtle)] hover:text-[var(--ws-ink)]"
             :aria-label="$t('workspace.steering.edit')"
             :title="$t('workspace.steering.edit')"
             :disabled="disabled"
@@ -122,7 +122,7 @@
           /></button>
           <button
             type="button"
-            class="inline-flex text-[var(--ws-ink-secondary)] hover:text-[var(--ws-ink)]"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--ws-ink-secondary)] hover:bg-[var(--ws-surface-subtle)] hover:text-[var(--ws-ink)]"
             :aria-label="$t('workspace.steering.remove')"
             :title="$t('workspace.steering.remove')"
             :disabled="disabled"

@@ -409,6 +409,10 @@
     return result.code === 'httpError' ? t(key, { status: result.status }) : t(key)
   }
 
+  function connectionTestSucceeded(result: NonNullable<ConnectionTestState['result']>) {
+    return result.code === 'aiSuccess' || result.code === 'searchSuccess'
+  }
+
   function resetConnectionTest(section: ConfigManagerSection, cancelled = false) {
     const test = connectionTests[section]
     test.controller?.abort()
@@ -520,7 +524,29 @@
         </p>
         <div role="status" class="text-xs">
           <p v-if="test.controller">{{ $t('settings.connectionTest.testing') }}</p>
-          <p v-else-if="test.result">{{ connectionTestMessage(test.result) }}</p>
+          <p
+            v-else-if="test.result"
+            class="flex items-center gap-1.5"
+            :class="
+              test.result.code === 'cancelled'
+                ? 'text-[var(--ws-ink-muted)]'
+                : connectionTestSucceeded(test.result)
+                  ? 'text-success'
+                  : 'text-error'
+            "
+          >
+            <UIcon
+              v-if="test.result.code !== 'cancelled'"
+              :name="
+                connectionTestSucceeded(test.result)
+                  ? 'i-lucide-check-circle'
+                  : 'i-lucide-alert-circle'
+              "
+              class="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            {{ connectionTestMessage(test.result) }}
+          </p>
         </div>
       </div>
     </DefineProbeControls>
@@ -689,7 +715,6 @@
                 />
                 tokens
               </UFormField>
-              <ReuseProbeControls v-if="!isServerMode" section="ai" :test="connectionTests.ai" />
               <UFormField :label="$t('settings.ai.maxOutputTokens')">
                 <template #help>
                   {{ $t('settings.ai.maxOutputTokensHelp') }}
@@ -703,6 +728,7 @@
                 />
                 tokens
               </UFormField>
+              <ReuseProbeControls v-if="!isServerMode" section="ai" :test="connectionTests.ai" />
             </div>
           </template>
 
