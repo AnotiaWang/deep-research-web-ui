@@ -1,4 +1,4 @@
-import { APICallError, type LanguageModelV1Middleware } from 'ai'
+import { APICallError, type LanguageModelMiddleware } from 'ai'
 import { getRateLimitDelayMs, sleepAbortable } from '~~/lib/core/rate-limit'
 import { throwIfAborted } from '~~/shared/utils/abort'
 
@@ -33,7 +33,7 @@ function preventSdkRetry(error: APICallError) {
 export function createModelRetryMiddleware({
   now = Date.now,
   sleep = sleepAbortable,
-}: { now?: () => number; sleep?: typeof sleepAbortable } = {}): LanguageModelV1Middleware {
+}: { now?: () => number; sleep?: typeof sleepAbortable } = {}): LanguageModelMiddleware {
   async function retry<T>(call: () => PromiseLike<T>, signal?: AbortSignal): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       throwIfAborted(signal)
@@ -56,6 +56,7 @@ export function createModelRetryMiddleware({
   }
 
   return {
+    specificationVersion: 'v3',
     wrapGenerate: ({ doGenerate, params }) => retry(doGenerate, params.abortSignal),
     wrapStream: ({ doStream, params }) => retry(doStream, params.abortSignal),
   }

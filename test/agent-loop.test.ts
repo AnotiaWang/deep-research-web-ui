@@ -692,10 +692,15 @@ it('interrupts only unfinished searches, preserves checked evidence, and reuses 
   })
   const toolResults = replay.find(({ role }) => role === 'tool')
   assert.deepEqual(
-    toolResults?.content.map(({ toolCallId }) => toolCallId),
+    toolResults?.content
+      .filter(({ type }) => type === 'tool-result')
+      .map(({ toolCallId }) => toolCallId),
     ['fast', 'slow'],
   )
-  assert.equal(JSON.parse(toolResults?.content[1]?.result).status, 'interrupted')
+  const interrupted = toolResults?.content[1]
+  assert.ok(interrupted?.type === 'tool-result' && interrupted.output.type === 'json')
+  assert.equal(typeof interrupted.output.value, 'string')
+  assert.equal(JSON.parse(interrupted.output.value).status, 'interrupted')
 })
 
 it('makes JSON fallback sticky across turns, retries once, and limits finalization tools', async () => {
@@ -876,9 +881,11 @@ it('restores interrupted checkpoints and drains steering while keeping native ca
     isDeepSeek: false,
     dynamicContext: '',
   })
-  const replay = projected.find(({ role }) => role === 'tool')
-  assert.equal(replay?.content[0]?.toolCallId, 'pending')
-  assert.equal(JSON.parse(replay?.content[0]?.result).status, 'interrupted')
+  const replay = projected.find(({ role }) => role === 'tool')?.content[0]
+  assert.ok(replay?.type === 'tool-result' && replay.output.type === 'json')
+  assert.equal(replay.toolCallId, 'pending')
+  assert.equal(typeof replay.output.value, 'string')
+  assert.equal(JSON.parse(replay.output.value).status, 'interrupted')
   const done = controller.getThread()
   assert.equal(done.status, 'completed')
   assert.notEqual(done.currentPlan?.updatedAt, createdAt)

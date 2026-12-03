@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { afterEach, it } from 'node:test'
-import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
+import {
+  MockLanguageModelV3,
+  modelFinish,
+  modelReasoning,
+  modelStream,
+  modelText,
+} from './helpers/mock-language-model.ts'
 import {
   runPatchReportWorker,
   runReadSourcesWorker,
@@ -14,7 +20,7 @@ import type { AgentToolProgressEvent } from '~~/shared/types/agent-thread'
 import { findReportBlocksForPatch } from '~~/shared/utils/report-revision'
 import { splitMarkdownBlocks } from '~/utils/markdown'
 
-const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV1 }
+const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
 const originalModel = globals.getLanguageModel
 afterEach(() => {
   globals.getLanguageModel = originalModel
@@ -52,26 +58,16 @@ function extraction(learnings: unknown[], extra: Record<string, unknown> = {}) {
 function mockModel(...outputs: (string | object)[]) {
   const prompts: string[] = []
   globals.getLanguageModel = () =>
-    new MockLanguageModelV1({
+    new MockLanguageModelV3({
       async doStream({ prompt }) {
         const output = outputs.shift()
         assert.notEqual(output, undefined, 'Unexpected extraction or report turn')
         prompts.push(JSON.stringify(prompt))
-        return {
-          rawCall: { rawPrompt: null, rawSettings: {} },
-          stream: convertArrayToReadableStream([
-            { type: 'reasoning', textDelta: 'Consider evidence.' },
-            {
-              type: 'text-delta',
-              textDelta: typeof output === 'string' ? output : JSON.stringify(output),
-            },
-            {
-              type: 'finish',
-              finishReason: 'stop',
-              usage: { promptTokens: 10, completionTokens: 10 },
-            },
-          ]),
-        }
+        return modelStream([
+          ...modelReasoning('Consider evidence.'),
+          ...modelText(typeof output === 'string' ? output : JSON.stringify(output)),
+          modelFinish(),
+        ])
       },
     })
   return prompts

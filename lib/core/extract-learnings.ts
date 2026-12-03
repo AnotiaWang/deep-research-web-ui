@@ -167,7 +167,7 @@ export function processSearchResult({
     model: modelFactory(aiConfig),
     system: learningExtractorSystemPrompt(),
     prompt,
-    maxTokens,
+    maxOutputTokens: maxTokens,
     abortSignal: signal,
     onError({ error }) {
       throwAiError('processSearchResult', error)

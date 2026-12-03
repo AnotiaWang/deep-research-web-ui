@@ -282,7 +282,7 @@ async function* runEvidenceWorker(
           for await (const part of stream.fullStream) {
             throwIfAborted(signal)
             if (part.type === 'finish') finishReason = part.finishReason
-            if (part.type === 'text-delta') raw += part.textDelta
+            if (part.type === 'text-delta') raw += part.text
             yield part
           }
         }
@@ -433,10 +433,10 @@ async function* streamReport(
   for await (const part of writeFinalReport(params).fullStream) {
     throwIfAborted(params.signal)
     if (part.type === 'error') throw part.error
-    if (part.type === 'reasoning') yield { type: 'report_reasoning', delta: part.textDelta }
+    if (part.type === 'reasoning-delta') yield { type: 'report_reasoning', delta: part.text }
     if (part.type === 'text-delta') {
-      raw += part.textDelta
-      if (!params.revision) yield { type: 'report_delta', delta: part.textDelta }
+      raw += part.text
+      if (!params.revision) yield { type: 'report_delta', delta: part.text }
     }
     if (part.type === 'finish') finishReason = part.finishReason
   }

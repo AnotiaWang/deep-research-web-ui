@@ -1,10 +1,9 @@
 import {
-  InvalidToolArgumentsError,
+  InvalidToolInputError,
   NoSuchToolError,
   RetryError,
   streamText,
-  type CoreMessage,
-  type LanguageModelV1,
+  type ModelMessage,
 } from 'ai'
 import { z } from 'zod'
 import { countTokens, promptTokenBudget } from '~~/lib/ai/providers'
@@ -85,7 +84,7 @@ function serializeToolResult(call: ToolPart, compact: boolean): string {
   return JSON.stringify({ ...summary, truncated: true, preview: serialized.slice(0, 4_000) })
 }
 
-interface CoreMessageProjectionOptions {
+interface ModelMessageProjectionOptions {
   messages: ReadonlyArray<ThreadMessage>
   mode: 'tools' | 'json'
   isDeepSeek: boolean
@@ -95,13 +94,52 @@ interface CoreMessageProjectionOptions {
   maxHistoryTokens?: number
 }
 
-export function buildCoreMessagesFromThread(options: CoreMessageProjectionOptions): CoreMessage[] {
+// Count the same history as before the SDK upgrade; the new output wrapper is only a
+// transport detail and must not make us compact a tool result sooner.
+function historyCost(messages: ModelMessage[]) {
+  return countTokens(
+    JSON.stringify(
+      messages.map((message) => {
+        if (message.role === 'tool') {
+          return {
+            role: message.role,
+            content: message.content.map((part) =>
+              part.type === 'tool-result' && part.output.type === 'json'
+                ? {
+                    type: part.type,
+                    toolCallId: part.toolCallId,
+                    toolName: part.toolName,
+                    result: part.output.value,
+                  }
+                : part,
+            ),
+          }
+        }
+        if (message.role === 'assistant' && Array.isArray(message.content)) {
+          return {
+            ...message,
+            content: message.content.map((part) => {
+              if (part.type !== 'tool-call') return part
+              const { input, ...call } = part
+              return { ...call, args: input }
+            }),
+          }
+        }
+        return message
+      }),
+    ),
+  )
+}
+
+export function buildCoreMessagesFromThread(
+  options: ModelMessageProjectionOptions,
+): ModelMessage[] {
   const { mode, isDeepSeek, jsonSchemaInstruction } = options
   const lastUserIndex = options.messages.findLastIndex(({ role }) => role === 'user')
   const groups = options.messages.map((message, index) => {
     if (message.role === 'user') {
       const prefix = message.kind === 'steering' ? '[User Steering Update]\n' : ''
-      return { messages: [{ role: 'user', content: prefix + message.content }] as CoreMessage[] }
+      return { messages: [{ role: 'user', content: prefix + message.content }] as ModelMessage[] }
     }
     const text = message.parts
       .flatMap((part) => (part.type === 'text' ? [degradeSpecsInMarkdown(part.markdown)] : []))
@@ -110,7 +148,7 @@ export function buildCoreMessagesFromThread(options: CoreMessageProjectionOption
       .flatMap((part) => (part.type === 'reasoning' ? [part.text] : []))
       .join('')
     const calls = message.parts.filter((part) => part.type === 'tool_call')
-    if (!calls.length && !text.trim()) return { messages: [] as CoreMessage[] }
+    if (!calls.length && !text.trim()) return { messages: [] as ModelMessage[] }
     if (mode === 'tools' && options.hasNativeTools === false && calls.length) {
       const summaries = calls.map((call) => {
         const { status, message } = toolResultSummary(call)
@@ -119,10 +157,10 @@ export function buildCoreMessagesFromThread(options: CoreMessageProjectionOption
       return {
         messages: [
           { role: 'assistant', content: [text, ...summaries].filter(Boolean).join('\n\n') },
-        ] as CoreMessage[],
+        ] as ModelMessage[],
       }
     }
-    const makeResults = (compact: boolean): CoreMessage => {
+    const makeResults = (compact: boolean): ModelMessage => {
       const results = calls.map((call) => ({
         toolCallId: call.callId,
         toolName: call.toolName,
@@ -130,9 +168,17 @@ export function buildCoreMessagesFromThread(options: CoreMessageProjectionOption
       }))
       return mode === 'json'
         ? { role: 'user', content: `<tool_results>\n${JSON.stringify(results)}\n</tool_results>` }
-        : { role: 'tool', content: results.map((result) => ({ type: 'tool-result', ...result })) }
+        : {
+            role: 'tool',
+            content: results.map(({ result, ...call }) => ({
+              type: 'tool-result',
+              ...call,
+              // The v4 Chat adapters JSON-encoded this already serialized string on the wire.
+              output: { type: 'json', value: result },
+            })),
+          }
     }
-    const assistant: CoreMessage =
+    const assistant: ModelMessage =
       mode === 'json'
         ? {
             role: 'assistant',
@@ -148,11 +194,11 @@ export function buildCoreMessagesFromThread(options: CoreMessageProjectionOption
               role: 'assistant',
               content: [
                 ...(text.trim() ? [{ type: 'text' as const, text }] : []),
-                ...calls.map(({ callId: toolCallId, toolName, input: args }) => ({
+                ...calls.map(({ callId: toolCallId, toolName, input }) => ({
                   type: 'tool-call' as const,
                   toolCallId,
                   toolName,
-                  args,
+                  input,
                 })),
               ],
               ...(isDeepSeek &&
@@ -166,16 +212,15 @@ export function buildCoreMessagesFromThread(options: CoreMessageProjectionOption
       : { messages: [assistant] }
   })
   const toolGroups = groups.filter((group) => group.compact)
-  const cost = (value: CoreMessage[]) => countTokens(JSON.stringify(value))
-  let total = groups.reduce((sum, group) => sum + cost(group.messages), 0)
+  let total = groups.reduce((sum, group) => sum + historyCost(group.messages), 0)
   const limit =
     options.maxHistoryTokens ??
     Math.floor(promptTokenBudget({ system: options.dynamicContext }) * 0.65)
   for (const group of toolGroups.slice(0, -2)) {
     if (total <= limit) break
-    total -= cost(group.messages)
+    total -= historyCost(group.messages)
     group.messages[1] = group.compact!()
-    total += cost(group.messages)
+    total += historyCost(group.messages)
   }
   const messages = groups.flatMap((group) => group.messages)
   if (mode === 'json' && jsonSchemaInstruction) {
@@ -219,7 +264,7 @@ function providerStatus(error: unknown): number | undefined {
 
 export function isUnsupportedToolsError(error: unknown): boolean {
   const cause = RetryError.isInstance(error) ? error.lastError : error
-  if (InvalidToolArgumentsError.isInstance(cause) || NoSuchToolError.isInstance(cause)) return false
+  if (InvalidToolInputError.isInstance(cause) || NoSuchToolError.isInstance(cause)) return false
   const value = providerError(cause)
   const detail = value?.error
   if (value?.name === 'AbortError' || detail?.name === 'AbortError') return false
@@ -272,7 +317,7 @@ function classifyTurnError(
   if (isTimeoutError(cause)) code = 'timeout'
   else if (signal?.aborted || isAbortError(cause)) code = 'aborted'
   else if (
-    InvalidToolArgumentsError.isInstance(cause) ||
+    InvalidToolInputError.isInstance(cause) ||
     NoSuchToolError.isInstance(cause) ||
     cause instanceof z.ZodError
   )
@@ -290,7 +335,7 @@ function classifyTurnError(
 export async function* runAgentTurnLocal(
   req: AgentTurnRequest,
   aiConfig: ConfigAi,
-  createModel: (config: ConfigAi) => LanguageModelV1 = getLanguageModel,
+  createModel: typeof getLanguageModel = getLanguageModel,
 ): AsyncGenerator<AgentTurnEvent> {
   try {
     throwIfAborted(req.signal)
@@ -325,7 +370,7 @@ export async function* runAgentTurnLocal(
             maxHistoryTokens,
           }),
           ...(mode === 'tools' && hasNativeTools && { tools, toolChoice: 'auto' as const }),
-          maxTokens,
+          maxOutputTokens: maxTokens,
           abortSignal: req.signal,
           onError() {
             /* Full stream errors are classified below. */
@@ -338,20 +383,21 @@ export async function* runAgentTurnLocal(
             case 'error':
               throw part.error
             case 'finish':
-              result.finishReason = part.finishReason
+              result.finishReason = part.finishReason === 'other' ? 'unknown' : part.finishReason
               break
-            case 'reasoning':
-              result.reasoning += part.textDelta
-              yield { type: 'reasoning-delta', delta: part.textDelta }
+            case 'reasoning-delta':
+              result.reasoning += part.text
+              yield { type: 'reasoning-delta', delta: part.text }
               break
             case 'text-delta':
-              result.text += part.textDelta
+              result.text += part.text
               if (mode === 'tools') {
                 committedOutput = true
-                yield { type: 'text-delta', delta: part.textDelta }
+                yield { type: 'text-delta', delta: part.text }
               }
               break
             case 'tool-call': {
+              if (part.invalid) throw part.error
               if (mode !== 'tools') break
               if (
                 !part.toolCallId ||
@@ -370,7 +416,8 @@ export async function* runAgentTurnLocal(
               const toolCall: AgentToolCall = {
                 callId: part.toolCallId,
                 toolName: part.toolName as AgentToolCall['toolName'],
-                args: part.args,
+                // Native tools only expose object schemas, and invalid inputs were rejected above.
+                args: part.input as AgentToolCall['args'],
               }
               result.toolCalls.push(toolCall)
               committedOutput = true
@@ -478,7 +525,7 @@ export async function* runAgentTurnLocal(
 
 export function createLocalAgentTransport(
   dependencies: WorkerDeps,
-  createModel?: (config: ConfigAi) => LanguageModelV1,
+  createModel?: typeof getLanguageModel,
 ): AgentTransport {
   return {
     runTurn: (req) =>

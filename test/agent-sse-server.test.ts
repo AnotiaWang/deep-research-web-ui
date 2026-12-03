@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import { it } from 'node:test'
 import { APICallError } from 'ai'
-import { MockLanguageModelV1 } from 'ai/test'
+import { MockLanguageModelV3 } from './helpers/mock-language-model.ts'
 import type { H3Event } from 'h3'
 import { buildAgentBlackboardContext } from '~~/lib/agent/prompts'
 import { createResearchBlackboard } from '~~/lib/core/research-blackboard'
@@ -101,7 +101,7 @@ async function frames(stream: ReadableStream<Uint8Array>) {
     .map((line) => JSON.parse(line.slice(6)))
 }
 
-function openAiReply(content: string) {
+function openAiReply(content: string, toolInput?: string) {
   const chunk = {
     id: 'chunk',
     object: 'chat.completion.chunk',
@@ -111,7 +111,35 @@ function openAiReply(content: string) {
   return new Response(
     [
       { ...chunk, choices: [{ index: 0, delta: { content }, finish_reason: null }] },
-      { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      ...(toolInput === undefined
+        ? []
+        : [
+            {
+              ...chunk,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'plan-call',
+                        type: 'function',
+                        function: { name: 'update_plan', arguments: toolInput },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+          ]),
+      {
+        ...chunk,
+        choices: [
+          { index: 0, delta: {}, finish_reason: toolInput === undefined ? 'stop' : 'tool_calls' },
+        ],
+      },
     ]
       .map((part) => `data: ${JSON.stringify(part)}\n\n`)
       .join('') + 'data: [DONE]\n\n',
@@ -145,7 +173,8 @@ it('requires access, rejects an injected prompt, and sends server-built turn con
     messages: { role: string; content: string }[]
     tools?: { function: { name: string } }[]
   }[] = []
-  t.mock.method(globalThis, 'fetch', async (_input: unknown, init: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (input: unknown, init: RequestInit) => {
+    assert.equal(String(input), 'https://private-gateway.example/v1/chat/completions')
     upstream.push(JSON.parse(String(init.body)))
     return upstream.length === 1
       ? Response.json({ error: { message: 'Tools are not supported' } }, { status: 400 })
@@ -215,7 +244,7 @@ it('sanitizes upstream and worker errors while preserving the core event types',
   assert.equal(turnEvents.at(-1).message, 'The AI provider rejected the request (HTTP 401).')
   assert.doesNotMatch(JSON.stringify(turnEvents), /private-gateway|private-credential|\?key=/)
 
-  const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV1 }
+  const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
   const previousModel = globals.getLanguageModel
   t.mock.method(console, 'error', () => {})
   t.after(() => {
@@ -228,7 +257,7 @@ it('sanitizes upstream and worker errors while preserving the core event types',
     statusCode: 403,
   })
   globals.getLanguageModel = () =>
-    new MockLanguageModelV1({
+    new MockLanguageModelV3({
       doStream: async () => {
         throw upstreamError
       },
@@ -237,6 +266,48 @@ it('sanitizes upstream and worker errors while preserving the core event types',
   assert.deepEqual(reportEvents, [
     { type: 'worker_error', message: 'The AI provider rejected the request (HTTP 403).' },
   ])
+})
+
+it('keeps native tool SSE frames stable and rejects an invalid tool input before forwarding it', async (t) => {
+  const args = { steps: [{ id: 'find', title: 'Find evidence', status: 'pending' }] }
+  const toolCall = { callId: 'plan-call', toolName: 'update_plan', args }
+  let valid = true
+  const upstream = t.mock.method(globalThis, 'fetch', async (input: unknown, init: RequestInit) => {
+    assert.equal(String(input), 'https://private-gateway.example/v1/chat/completions')
+    const body = JSON.parse(String(init.body))
+    assert.equal(body.tool_choice, 'auto')
+    assert.ok(
+      body.tools.some(
+        ({ function: { name } }: { function: { name: string } }) => name === 'update_plan',
+      ),
+    )
+    return openAiReply(valid ? 'Checking.' : '', JSON.stringify(valid ? args : { steps: 42 }))
+  })
+  const events = await frames(await turnHandler(request(turn).event))
+  assert.deepEqual(events.slice(1), [
+    { type: 'text-delta', delta: 'Checking.' },
+    { type: 'tool-call', toolCall },
+    {
+      type: 'turn-complete',
+      result: {
+        text: 'Checking.',
+        reasoning: '',
+        toolCalls: [toolCall],
+        resolvedMode: 'tools',
+        finishReason: 'tool-calls',
+      },
+    },
+  ])
+  assert.equal(events[0].type, 'meta')
+
+  valid = false
+  const invalid = await frames(await turnHandler(request(turn).event))
+  assert.deepEqual(
+    invalid.map(({ type }) => type),
+    ['meta', 'error'],
+  )
+  assert.equal(invalid[1].code, 'validation')
+  assert.equal(upstream.mock.callCount(), 2)
 })
 
 it('streams search worker progress and verified evidence through the real tool handler', async (t) => {

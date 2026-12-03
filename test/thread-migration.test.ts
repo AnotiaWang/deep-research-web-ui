@@ -212,12 +212,21 @@ it('repairs every dangling tool call as a paired interrupted tool result without
     dynamicContext: '',
     isDeepSeek: false,
   })
-  const results = projected.findLast((message) => message.role === 'tool')
+  const results = projected
+    .findLast((message) => message.role === 'tool')
+    ?.content.filter(({ type }) => type === 'tool-result')
   assert.deepEqual(
-    results?.content.map(({ toolCallId }) => toolCallId),
+    results?.map(({ toolCallId }) => toolCallId),
     ['one', 'two'],
   )
-  assert.ok(results?.content.every(({ result }) => JSON.parse(result).interrupted))
+  assert.ok(
+    results?.every(
+      ({ output }) =>
+        output.type === 'json' &&
+        typeof output.value === 'string' &&
+        JSON.parse(output.value).interrupted,
+    ),
+  )
   assert.equal(normalizeInterruptedThread(stopped), stopped)
   assert.equal(thread.status, 'running')
 })

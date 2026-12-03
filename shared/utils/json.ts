@@ -1,5 +1,4 @@
-import { parsePartialJson } from '@ai-sdk/ui-utils'
-import type { TextStreamPart } from 'ai'
+import { parsePartialJson, type TextStreamPart, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
 
@@ -55,7 +54,7 @@ export function removeJsonMarkdown(text: string) {
  * @param isValid Custom validation function to check if the parsed JSON is valid
  */
 export async function* parseStreamingJson<T extends z.ZodType>(
-  fullStream: AsyncIterable<TextStreamPart<any>>,
+  fullStream: AsyncIterable<TextStreamPart<ToolSet>>,
   _schema: T,
   isValid: (value: DeepPartial<z.infer<T>>) => boolean,
 ): AsyncGenerator<ParseStreamingJsonEvent<z.infer<T>>> {
@@ -66,11 +65,11 @@ export async function* parseStreamingJson<T extends z.ZodType>(
   let parsedLength = 0
   let lastParsedAt = -Infinity
 
-  function parsePendingText(): ParseStreamingJsonEvent<z.infer<T>> | undefined {
+  async function parsePendingText(): Promise<ParseStreamingJsonEvent<z.infer<T>> | undefined> {
     if (rawText.length === parsedLength) return
     parsedLength = rawText.length
     lastParsedAt = performance.now()
-    const parsed = parsePartialJson(removeJsonMarkdown(rawText))
+    const parsed = await parsePartialJson(removeJsonMarkdown(rawText))
     const isParseSuccessful =
       parsed.state === 'repaired-parse' || parsed.state === 'successful-parse'
     if (isParseSuccessful && isValid(parsed.value as any)) {
@@ -84,9 +83,9 @@ export async function* parseStreamingJson<T extends z.ZodType>(
       finishReason = chunk.finishReason
       continue
     }
-    if (chunk.type === 'reasoning') {
-      reasoningLength += chunk.textDelta.length
-      yield { type: 'reasoning', delta: chunk.textDelta }
+    if (chunk.type === 'reasoning-delta') {
+      reasoningLength += chunk.text.length
+      yield { type: 'reasoning', delta: chunk.text }
       continue
     }
     if (chunk.type === 'error') {
@@ -99,18 +98,18 @@ export async function* parseStreamingJson<T extends z.ZodType>(
       continue
     }
     if (chunk.type === 'text-delta') {
-      rawText += chunk.textDelta
+      rawText += chunk.text
       // Coalesce fast deltas before parsing and emitting the entire accumulated object.
       // Check on arrival so errors, reasoning, and upstream cancellation never wait on a timer.
       if (performance.now() - lastParsedAt >= 50) {
-        const event = parsePendingText()
+        const event = await parsePendingText()
         if (event) yield event
       }
     }
   }
 
   // Flush the final text even when the stream finishes inside the update interval.
-  const finalEvent = parsePendingText()
+  const finalEvent = await parsePendingText()
   if (finalEvent) yield finalEvent
 
   // Fail when JSON never became valid — including successful parses like `{}`

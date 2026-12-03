@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createOpenAI } from '@ai-sdk/openai'
-import { APICallError, streamText, wrapLanguageModel, type LanguageModelV1 } from 'ai'
-import { convertArrayToReadableStream, MockLanguageModelV1 } from 'ai/test'
+import { APICallError, streamText, wrapLanguageModel } from 'ai'
 import { createModelRetryMiddleware } from '../lib/ai/model-retry.ts'
 import { sleepAbortable } from '../lib/core/rate-limit.ts'
+import { MockLanguageModelV3, modelStream, modelText } from './helpers/mock-language-model.ts'
 
 function failedResponse(status: number, headers?: HeadersInit) {
   return Response.json({ error: { message: 'Request failed' } }, { status, headers })
@@ -35,10 +35,14 @@ function mockModel(
   const delays: number[] = []
   const openai = createOpenAI({
     apiKey: 'test',
-    fetch: async () => respond(++requests),
+    fetch: async (input, init) => {
+      assert.equal(String(input), 'https://api.openai.com/v1/chat/completions')
+      assert.equal(JSON.parse(String(init?.body)).model, 'test')
+      return respond(++requests)
+    },
   })
   const model = wrapLanguageModel({
-    model: openai('test'),
+    model: openai.chat('test'),
     middleware: createModelRetryMiddleware({
       sleep: async (delay) => {
         delays.push(delay)
@@ -49,7 +53,7 @@ function mockModel(
   return { model, delays, requests: () => requests }
 }
 
-async function read(model: LanguageModelV1, abortSignal?: AbortSignal) {
+async function read(model: ReturnType<typeof wrapLanguageModel>, abortSignal?: AbortSignal) {
   const chunks = []
   const result = streamText({ model, prompt: 'Test retry', abortSignal, onError() {} })
   for await (const chunk of result.fullStream) chunks.push(chunk)
@@ -72,7 +76,7 @@ describe('model rate-limit retry', () => {
       { now: () => now },
     )
     const chunks = await read(model)
-    assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.textDelta === 'ok'))
+    assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text === 'ok'))
     assert.deepEqual(delays, [7_000, 12_000])
     assert.equal(requests(), 3)
   })
@@ -131,16 +135,10 @@ describe('model rate-limit retry', () => {
       statusCode: 429,
     })
     const model = wrapLanguageModel({
-      model: new MockLanguageModelV1({
+      model: new MockLanguageModelV3({
         async doStream() {
           requests++
-          return {
-            rawCall: { rawPrompt: '', rawSettings: {} },
-            stream: convertArrayToReadableStream([
-              { type: 'text-delta', textDelta: 'partial output' },
-              { type: 'error', error },
-            ]),
-          }
+          return modelStream([...modelText('partial output'), { type: 'error', error }])
         },
       }),
       middleware: createModelRetryMiddleware(),

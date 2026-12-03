@@ -19,7 +19,8 @@ const enabled: ToolAvailability = {
   canUpdatePlan: true,
 }
 
-it('exposes six nonempty AI SDK parameter schemas with the expected properties and required fields', () => {
+it('exposes six nonempty AI SDK input schemas with the expected properties and required fields', async () => {
+  const tools = buildAvailableTools(enabled)
   const expected = {
     update_plan: ['steps'],
     ask_user: ['questions'],
@@ -29,7 +30,10 @@ it('exposes six nonempty AI SDK parameter schemas with the expected properties a
     patch_report: ['instruction'],
   }
   for (const name of Object.keys(expected) as (keyof typeof expected)[]) {
-    const { jsonSchema } = toolParameters(agentToolInputSchemas[name])
+    const jsonSchema = await toolParameters(agentToolInputSchemas[name]).jsonSchema
+    const inputSchema = tools[name]!.inputSchema
+    assert.ok('jsonSchema' in inputSchema)
+    assert.deepEqual(await inputSchema.jsonSchema, jsonSchema)
     assert.equal(jsonSchema.type, 'object')
     assert.ok(Object.keys(jsonSchema.properties ?? {}).length > 0, name)
     assert.deepEqual(jsonSchema.required ?? [], expected[name], name)

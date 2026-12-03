@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
-import {
-  APICallError,
-  InvalidToolArgumentsError,
-  type LanguageModelV1CallOptions,
-  type LanguageModelV1StreamPart,
-} from 'ai'
-import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
+import { APICallError, InvalidToolInputError } from 'ai'
 import { buildAgentBlackboardContext, buildAgentPrompts } from '~~/lib/agent/prompts'
 import {
   buildCoreMessagesFromThread,
@@ -24,6 +18,14 @@ import { OperationTimeoutError } from '~~/shared/utils/abort'
 import { agentApiLimits } from '~~/shared/utils/agent-api'
 import { AccessDeniedError } from '~/composables/useAccessPassword'
 import { createServerAgentTransport } from '~/composables/useAgentTransport'
+import {
+  MockLanguageModelV3,
+  modelFinish as finish,
+  modelReasoning as reasoning,
+  modelStream,
+  modelText as text,
+  type MockModelPart,
+} from './helpers/mock-language-model.ts'
 
 const aiConfig = {
   provider: 'openai-compatible',
@@ -55,58 +57,40 @@ const request: AgentTurnRequest = {
   mode: 'auto',
 }
 
-const finish = (
-  finishReason: 'stop' | 'tool-calls' | 'length' = 'stop',
-): LanguageModelV1StreamPart => ({
-  type: 'finish',
-  finishReason,
-  usage: { promptTokens: 10, completionTokens: 1 },
-})
-const text = (textDelta: string): LanguageModelV1StreamPart => ({ type: 'text-delta', textDelta })
-const writeCall = (toolCallId: string): LanguageModelV1StreamPart => ({
+const writeCall = (toolCallId: string, input = '{}'): MockModelPart => ({
   type: 'tool-call',
-  toolCallType: 'function',
   toolCallId,
   toolName: 'write_report',
-  args: '{}',
+  input,
 })
 
-async function turn(
-  overrides: Partial<AgentTurnRequest>,
-  ...replies: (LanguageModelV1StreamPart[] | Error)[]
-) {
-  const requests: LanguageModelV1CallOptions[] = []
-  const model = new MockLanguageModelV1({
+async function turn(overrides: Partial<AgentTurnRequest>, ...replies: (MockModelPart[] | Error)[]) {
+  const model = new MockLanguageModelV3({
     provider: 'deepseek.chat',
-    async doStream(options) {
-      requests.push(options)
+    async doStream() {
       const reply = replies.shift()
       assert.ok(reply)
       if (reply instanceof Error) throw reply
-      return {
-        stream: convertArrayToReadableStream(reply),
-        rawCall: { rawPrompt: null, rawSettings: {} },
-      }
+      return modelStream(reply)
     },
   })
   const events: AgentTurnEvent[] = []
   for await (const event of runAgentTurnLocal({ ...request, ...overrides }, aiConfig, () => model))
     events.push(event)
-  return { requests, events }
+  return { requests: model.doStreamCalls, events }
 }
 
 it('streams ordinary replies and mixed multi-tool turns with native tool choice auto', async () => {
-  const direct = await turn({ mode: 'tools' }, [text('Answer.'), finish()])
+  const direct = await turn({ mode: 'tools' }, [...text('Answer.'), finish()])
   assert.deepEqual(
     direct.events.map(({ type }) => type),
     ['text-delta', 'turn-complete'],
   )
-  assert.equal(direct.requests[0]?.mode.type, 'regular')
-  if (direct.requests[0]?.mode.type === 'regular')
-    assert.deepEqual(direct.requests[0].mode.toolChoice, { type: 'auto' })
+  assert.deepEqual(direct.requests[0]?.toolChoice, { type: 'auto' })
+  assert.equal(direct.requests[0]?.maxOutputTokens, 512)
   const mixed = await turn({ mode: 'tools' }, [
-    { type: 'reasoning', textDelta: 'Consider the evidence.' },
-    text('I will check.'),
+    ...reasoning('Consider the evidence.'),
+    ...text('I will check.'),
     writeCall('call-1'),
     writeCall('call-2'),
     finish('tool-calls'),
@@ -121,6 +105,29 @@ it('streams ordinary replies and mixed multi-tool turns with native tool choice 
     finish('tool-calls'),
   ])
   assert.equal(duplicate.events.at(-1)?.type, 'error')
+})
+
+it('rejects invalid tool calls before forwarding them or falling back', async () => {
+  for (const call of [
+    writeCall('malformed', '{'),
+    writeCall('invalid-schema', '{"sections":42}'),
+    { ...writeCall('unknown'), toolName: 'unavailable_tool' } as MockModelPart,
+  ]) {
+    const { requests, events } = await turn({}, [call, finish('tool-calls')])
+    assert.deepEqual(
+      events.map(({ type }) => type),
+      ['error'],
+    )
+    assert.equal(events[0]?.type === 'error' && events[0].code, 'validation')
+    assert.equal(requests.length, 1)
+  }
+})
+
+it('preserves the finish reason used by existing SSE consumers for unrecognized reasons', async () => {
+  const { events } = await turn({ mode: 'tools' }, [...text('Answer.'), finish('other')])
+  const last = events.at(-1)
+  assert.ok(last?.type === 'turn-complete')
+  assert.equal(last.result.finishReason, 'unknown')
 })
 
 function unsupported(statusCode: number) {
@@ -165,11 +172,8 @@ it('auto-falls back only for unsupported-tools 400/422 before text or calls are 
   for (const status of [400, 422]) {
     const outcome = await turn(
       {},
-      [
-        { type: 'reasoning', textDelta: 'Before fallback' },
-        { type: 'error', error: unsupported(status) },
-      ],
-      [text('{"reply":"JSON answer"}'), finish()],
+      [...reasoning('Before fallback'), { type: 'error', error: unsupported(status) }],
+      [...text('{"reply":"JSON answer"}'), finish()],
     )
     assert.deepEqual(
       outcome.events.map(({ type }) => type),
@@ -183,7 +187,7 @@ it('auto-falls back only for unsupported-tools 400/422 before text or calls are 
       statusCode: 400,
       error: { code: 'tools_not_supported' },
     }),
-    [text('{"reply":"JSON answer"}'), finish()],
+    [...text('{"reply":"JSON answer"}'), finish()],
   )
   assert.deepEqual(
     coded.events.map(({ type }) => type),
@@ -193,9 +197,9 @@ it('auto-falls back only for unsupported-tools 400/422 before text or calls are 
     ...[401, 403, 429, 500].map(unsupported),
     new Error('Tools are unsupported'),
     new DOMException('Aborted', 'AbortError'),
-    new InvalidToolArgumentsError({
+    new InvalidToolInputError({
       toolName: 'write_report',
-      toolArgs: 'invalid',
+      toolInput: 'invalid',
       cause: new Error('Tools not supported'),
     }),
   ]) {
@@ -206,7 +210,7 @@ it('auto-falls back only for unsupported-tools 400/422 before text or calls are 
     )
     assert.equal(outcome.requests.length, 1)
   }
-  const committed = await turn({}, [text('Started'), { type: 'error', error: unsupported(400) }])
+  const committed = await turn({}, [...text('Started'), { type: 'error', error: unsupported(400) }])
   assert.deepEqual(
     committed.events.map(({ type }) => type),
     ['text-delta', 'error'],
@@ -219,7 +223,7 @@ it('validates the exact JSON envelope and rejects truncation even when text coul
     { toolName: 'ask_user', args: { questions: [{ id: 'q', question: 'Which?' }] } },
   ]
   const valid = await turn({ mode: 'json' }, [
-    text(JSON.stringify({ reply: 'Checking', toolCalls: calls })),
+    ...text(JSON.stringify({ reply: 'Checking', toolCalls: calls })),
     finish(),
   ])
   assert.deepEqual(
@@ -237,7 +241,7 @@ it('validates the exact JSON envelope and rejects truncation even when text coul
     ['{"reply":"valid"}', 'length', 'truncated'],
     ['{"toolCalls":[{"toolName":"read_sources","args":{}}]}', 'stop', 'validation'],
   ] as const) {
-    const outcome = await turn({ mode: 'json' }, [text(raw), finish(reason)])
+    const outcome = await turn({ mode: 'json' }, [...text(raw), finish(reason)])
     assert.equal(outcome.events.length, 1)
     assert.equal(outcome.events[0]?.type === 'error' && outcome.events[0].code, code)
   }
@@ -282,6 +286,7 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
   const results = tools
     .filter((message) => message.role === 'tool')
     .flatMap(({ content }) => content)
+    .filter(({ type }) => type === 'tool-result')
   assert.equal(
     assistants[0]?.providerOptions?.openaiCompatible?.reasoning_content,
     'Reasoning to carry forward.',
@@ -290,10 +295,15 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
     results.map(({ toolCallId }) => toolCallId),
     ['call-1', 'call-2', 'call-3'],
   )
-  assert.equal((JSON.parse(results[0]!.result) as { message: string }).message, 'Evidence')
-  assert.equal(JSON.parse(results[1]!.result).truncated, true)
-  assert.equal(JSON.parse(results[2]!.result).status, 'interrupted')
-  assert.ok(results.every(({ result }) => typeof result === 'string' && result.length <= 32_000))
+  const payloads = results.map(({ output }) => {
+    assert.equal(output.type, 'json')
+    assert.equal(typeof output.value, 'string')
+    assert.ok(output.value.length <= 32_000)
+    return JSON.parse(output.value)
+  })
+  assert.equal(payloads[0].message, 'Evidence')
+  assert.equal(payloads[1].truncated, true)
+  assert.equal(payloads[2].status, 'interrupted')
   const json = buildCoreMessagesFromThread({
     ...projection,
     mode: 'json',
@@ -302,10 +312,10 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
   assert.ok(json.every((message) => message.role !== 'tool' && typeof message.content === 'string'))
   assert.match(String(json.at(-1)?.content), /JSON required/)
   assert.ok(!JSON.stringify(messages).includes('JSON required'))
-  const model = await turn({ mode: 'tools', messages }, [text('Resumed.'), finish()])
+  const model = await turn({ mode: 'tools', messages }, [...text('Resumed.'), finish()])
   const deepSeekHistory = model.requests[0]?.prompt.find(({ role }) => role === 'assistant')
   assert.equal(
-    deepSeekHistory?.providerMetadata?.openaiCompatible?.reasoning_content,
+    deepSeekHistory?.providerOptions?.openaiCompatible?.reasoning_content,
     'Reasoning to carry forward.',
   )
 })
@@ -330,11 +340,11 @@ it('includes empty DeepSeek reasoning for synthetic tool calls in the latest use
       mode: 'tools',
       messages: [synthetic, ...request.messages, { ...synthetic, id: 'new-synthetic' }],
     },
-    [text('Resumed.'), finish()],
+    [...text('Resumed.'), finish()],
   )
   const assistants = requests[0]?.prompt.filter(({ role }) => role === 'assistant')
-  assert.equal(assistants?.[0]?.providerMetadata?.openaiCompatible?.reasoning_content, undefined)
-  assert.equal(assistants?.[1]?.providerMetadata?.openaiCompatible?.reasoning_content, '')
+  assert.equal(assistants?.[0]?.providerOptions?.openaiCompatible?.reasoning_content, undefined)
+  assert.equal(assistants?.[1]?.providerOptions?.openaiCompatible?.reasoning_content, '')
 })
 
 it('sends plain text history in native mode if the request has no available tools', async () => {
@@ -368,11 +378,11 @@ it('sends plain text history in native mode if the request has no available tool
         },
       ],
     },
-    [text('Evidence summarized.'), finish()],
+    [...text('Evidence summarized.'), finish()],
   )
   assert.equal(events.at(-1)?.type, 'turn-complete')
   const upstream = requests[0]!
-  assert.equal(upstream.mode.type === 'regular' && upstream.mode.tools, undefined)
+  assert.equal(upstream.tools, undefined)
   assert.ok(upstream.prompt.every(({ role }) => role !== 'tool'))
   const assistant = upstream.prompt.find(({ role }) => role === 'assistant')
   assert.deepEqual(assistant?.content, [
@@ -418,10 +428,8 @@ it('gives the lead agent a UTC date, search caps, and distinct guidance by reque
   assert.match(system, /Use update_plan only for multi-step research or when scopeUpdate is needed/)
   assert.match(system, /do not make an extra tool call just to check off the final step/)
 
-  const { requests } = await turn({ mode: 'tools' }, [text('Answer.'), finish()])
-  const mode = requests[0]?.mode
-  assert.equal(mode?.type, 'regular')
-  const search = mode.tools?.find(
+  const { requests } = await turn({ mode: 'tools' }, [...text('Answer.'), finish()])
+  const search = requests[0]?.tools?.find(
     (tool) => tool.type === 'function' && tool.name === 'research_search',
   )
   assert.equal(search?.type, 'function')

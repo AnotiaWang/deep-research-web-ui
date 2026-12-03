@@ -1,21 +1,46 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { z } from 'zod'
-import type { TextStreamPart } from 'ai'
+import type { FinishReason, TextStreamPart, ToolSet } from 'ai'
 import { parseStreamingJson, structuredOutputError } from '../shared/utils/json.ts'
 
-async function* streamText(parts: string[]): AsyncGenerator<TextStreamPart<any>> {
-  for (const text of parts) {
-    yield { type: 'text-delta', textDelta: text } as TextStreamPart<any>
+type StreamPart = TextStreamPart<ToolSet>
+
+function text(text: string): StreamPart {
+  return { type: 'text-delta', id: 'text', text }
+}
+
+function reasoning(text: string): StreamPart {
+  return { type: 'reasoning-delta', id: 'reasoning', text }
+}
+
+async function* streamText(parts: string[]): AsyncGenerator<StreamPart> {
+  for (const part of parts) {
+    yield text(part)
   }
 }
 
 async function* finishedStream(
-  parts: TextStreamPart<any>[],
-  finishReason: string,
-): AsyncGenerator<TextStreamPart<any>> {
+  parts: StreamPart[],
+  finishReason: FinishReason,
+): AsyncGenerator<StreamPart> {
   yield* parts
-  yield { type: 'finish', finishReason } as TextStreamPart<any>
+  yield {
+    type: 'finish',
+    finishReason,
+    rawFinishReason: finishReason,
+    totalUsage: {
+      inputTokens: 10,
+      outputTokens: 1,
+      totalTokens: 11,
+      inputTokenDetails: {
+        noCacheTokens: 10,
+        cacheReadTokens: undefined,
+        cacheWriteTokens: undefined,
+      },
+      outputTokenDetails: { textTokens: 1, reasoningTokens: undefined },
+    },
+  }
 }
 
 describe('parseStreamingJson', () => {
@@ -73,14 +98,14 @@ describe('parseStreamingJson', () => {
   it('updates during a continuing stream and flushes the tail without waiting', async (t) => {
     let now = 0
     t.mock.method(performance, 'now', () => now)
-    async function* chunks(): AsyncGenerator<TextStreamPart<any>> {
-      yield { type: 'text-delta', textDelta: '{"questions":["first' }
+    async function* chunks(): AsyncGenerator<StreamPart> {
+      yield text('{"questions":["first')
       now = 25
-      yield { type: 'text-delta', textDelta: ' second' }
+      yield text(' second')
       now = 50
-      yield { type: 'text-delta', textDelta: ' third' }
+      yield text(' third')
       now = 55
-      yield { type: 'text-delta', textDelta: ' fourth"]}' }
+      yield text(' fourth"]}')
     }
     const events = await Array.fromAsync(
       parseStreamingJson(chunks(), schema, (value) => Array.isArray(value.questions)),
@@ -95,10 +120,10 @@ describe('parseStreamingJson', () => {
 
   it('passes reasoning and errors through immediately while text is pending', async (t) => {
     t.mock.method(performance, 'now', () => 0)
-    async function* chunks(): AsyncGenerator<TextStreamPart<any>> {
-      yield { type: 'text-delta', textDelta: '{' }
-      yield { type: 'text-delta', textDelta: '"questions":[' }
-      yield { type: 'reasoning', textDelta: 'Thinking' }
+    async function* chunks(): AsyncGenerator<StreamPart> {
+      yield text('{')
+      yield text('"questions":[')
+      yield reasoning('Thinking')
       yield { type: 'error', error: new Error('upstream failed') }
       assert.fail('The consumer must be able to stop at the error without pulling more data')
     }
@@ -111,7 +136,7 @@ describe('parseStreamingJson', () => {
 
   it('does not forward an upstream API error body to the client', async () => {
     // The SSE handlers stream this message verbatim, and providers echo the rejected key.
-    async function* chunks(): AsyncGenerator<TextStreamPart<any>> {
+    async function* chunks(): AsyncGenerator<StreamPart> {
       yield {
         type: 'error',
         error: Object.assign(new Error('Incorrect API key provided: Bearer sk-live-SECRET'), {
@@ -119,7 +144,7 @@ describe('parseStreamingJson', () => {
           statusCode: 401,
           responseBody: '{"error":"Bearer sk-live-SECRET"}',
         }),
-      } as TextStreamPart<any>
+      }
       assert.fail('The consumer stops at the error')
     }
     const events = parseStreamingJson(chunks(), schema, () => true)
@@ -132,10 +157,10 @@ describe('parseStreamingJson', () => {
     t.mock.method(performance, 'now', () => 0)
     const abort = new DOMException('Cancelled', 'AbortError')
     let closed = false
-    async function* chunks(): AsyncGenerator<TextStreamPart<any>> {
+    async function* chunks(): AsyncGenerator<StreamPart> {
       try {
-        yield { type: 'text-delta', textDelta: '{' }
-        yield { type: 'text-delta', textDelta: '"questions":["pending"]}' }
+        yield text('{')
+        yield text('"questions":["pending"]}')
         throw abort
       } finally {
         closed = true
@@ -149,9 +174,9 @@ describe('parseStreamingJson', () => {
 
   it('closes the upstream iterator when the consumer stops after an update', async () => {
     let closed = false
-    async function* chunks(): AsyncGenerator<TextStreamPart<any>> {
+    async function* chunks(): AsyncGenerator<StreamPart> {
       try {
-        yield { type: 'text-delta', textDelta: '{"questions":[]}' }
+        yield text('{"questions":[]}')
         assert.fail('Stopped consumers must not pull more data')
       } finally {
         closed = true
@@ -166,10 +191,8 @@ describe('parseStreamingJson', () => {
 
   it('reports truncation when reasoning exhausts the output limit before any content', async () => {
     const events = await Array.fromAsync(
-      parseStreamingJson(
-        finishedStream([{ type: 'reasoning', textDelta: 'Thinking...' }], 'length'),
-        schema,
-        (value) => Array.isArray(value.questions),
+      parseStreamingJson(finishedStream([reasoning('Thinking...')], 'length'), schema, (value) =>
+        Array.isArray(value.questions),
       ),
     )
 
@@ -184,7 +207,7 @@ describe('parseStreamingJson', () => {
     t.mock.method(performance, 'now', () => 0)
     const events = await Array.fromAsync(
       parseStreamingJson(
-        finishedStream([{ type: 'text-delta', textDelta: '{"questions":["cut off' }], 'length'),
+        finishedStream([text('{"questions":["cut off')], 'length'),
         schema,
         (value) => Array.isArray(value.questions),
       ),
@@ -199,10 +222,8 @@ describe('parseStreamingJson', () => {
 
   it('accepts valid JSON that finished normally', async () => {
     const events = await Array.fromAsync(
-      parseStreamingJson(
-        finishedStream([{ type: 'text-delta', textDelta: '{"questions":["a"]}' }], 'stop'),
-        schema,
-        (value) => Array.isArray(value.questions),
+      parseStreamingJson(finishedStream([text('{"questions":["a"]}')], 'stop'), schema, (value) =>
+        Array.isArray(value.questions),
       ),
     )
 

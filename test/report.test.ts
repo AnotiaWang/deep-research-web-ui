@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
-import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
 import { countTokens } from '../lib/ai/providers.ts'
 import { writeFinalReport } from '../lib/core/report.ts'
+import {
+  MockLanguageModelV3,
+  modelFinish,
+  modelStream,
+  modelText,
+} from './helpers/mock-language-model.ts'
 
-const globals = globalThis as any
+const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
 const originalModel = globals.getLanguageModel
 
 afterEach(() => {
@@ -12,34 +17,23 @@ afterEach(() => {
 })
 
 async function capturePrompt(params: Parameters<typeof writeFinalReport>[0]) {
-  let request: any
-  globals.getLanguageModel = () =>
-    new MockLanguageModelV1({
-      doStream: async (options) => {
-        request = options
-        return {
-          rawCall: { rawPrompt: '', rawSettings: {} },
-          stream: convertArrayToReadableStream([
-            {
-              type: 'finish',
-              finishReason: 'stop',
-              usage: { promptTokens: 1, completionTokens: 1 },
-            },
-          ]),
-        }
-      },
-    })
+  const model = new MockLanguageModelV3({
+    doStream: async () => modelStream([...modelText('Report'), modelFinish()]),
+  })
+  globals.getLanguageModel = () => model
   await writeFinalReport(params).consumeStream()
+  const request = model.doStreamCalls[0]
+  assert.ok(request)
   const text = (role: string) =>
     request.prompt
-      .filter((message: any) => message.role === role)
-      .map((message: any) =>
+      .filter((message) => message.role === role)
+      .map((message) =>
         typeof message.content === 'string'
           ? message.content
-          : message.content.map((part: any) => part.text).join(''),
+          : message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''),
       )
       .join('\n')
-  return { system: text('system'), prompt: text('user'), maxTokens: request.maxTokens }
+  return { system: text('system'), prompt: text('user'), maxTokens: request.maxOutputTokens }
 }
 
 const learnings = Array.from({ length: 60 }, (_, index) => ({

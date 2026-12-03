@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { afterEach, it } from 'node:test'
-import type { LanguageModelV1CallOptions } from 'ai'
-import { MockLanguageModelV1, convertArrayToReadableStream } from 'ai/test'
+import {
+  MockLanguageModelV3,
+  modelFinish,
+  modelStream,
+  modelText,
+  type MockModelCall,
+} from './helpers/mock-language-model.ts'
 import { buildAgentBlackboardContext, buildAgentSystemPrompt } from '~~/lib/agent/prompts'
 import { buildAgentJsonTurnSchema } from '~~/lib/agent/tools'
 import {
@@ -73,27 +78,19 @@ const learnings = [1, 2, 3].map((index) => ({
   learning: `Verified cost finding ${index}`,
 }))
 
-const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV1 }
+const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
 const originalModel = globals.getLanguageModel
 afterEach(() => {
   globals.getLanguageModel = originalModel
 })
 
 function stubModel(output: string) {
-  const requests: LanguageModelV1CallOptions[] = []
-  const model = new MockLanguageModelV1({
-    async doStream(options) {
-      requests.push(options)
-      return {
-        stream: convertArrayToReadableStream([
-          { type: 'text-delta', textDelta: output },
-          { type: 'finish', finishReason: 'stop', usage: { promptTokens: 1, completionTokens: 1 } },
-        ]),
-        rawCall: { rawPrompt: null, rawSettings: {} },
-      }
+  const model = new MockLanguageModelV3({
+    async doStream() {
+      return modelStream([...modelText(output), modelFinish()])
     },
   })
-  return { model, requests }
+  return { model, requests: model.doStreamCalls }
 }
 
 async function collect<T>(stream: AsyncIterable<T>) {
@@ -102,7 +99,7 @@ async function collect<T>(stream: AsyncIterable<T>) {
   return events
 }
 
-function userPrompt(request: LanguageModelV1CallOptions) {
+function userPrompt(request: MockModelCall) {
   return request.prompt
     .filter(({ role }) => role === 'user')
     .flatMap(({ content }) => content.flatMap((part) => (part.type === 'text' ? [part.text] : [])))

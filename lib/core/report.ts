@@ -60,7 +60,7 @@ export function writeFinalReport({
   sections,
 }: WriteFinalReportParams) {
   throwIfAborted(signal)
-  // Keep the existing V1 test model override; production always has the explicit import.
+  // Keep the existing test model override; production always has the explicit import.
   const modelFactory =
     (globalThis as { getLanguageModel?: typeof getLanguageModel }).getLanguageModel ??
     getLanguageModel
@@ -90,7 +90,7 @@ export function writeFinalReport({
       model: modelFactory(aiConfig),
       system,
       prompt: render(evidence),
-      maxTokens,
+      maxOutputTokens: maxTokens,
       abortSignal: signal,
       onError({ error }) {
         throwAiError('reviseReport', error)
@@ -136,7 +136,7 @@ ${learning.learning}
     model: modelFactory(aiConfig),
     system,
     prompt: render(learningsString),
-    maxTokens,
+    maxOutputTokens: maxTokens,
     abortSignal: signal,
     onError({ error }) {
       throwAiError('writeFinalReport', error)

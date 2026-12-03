@@ -162,7 +162,7 @@ const nativeTools = Object.fromEntries(
     name,
     tool({
       description: definitions[name].description,
-      parameters: toolParameters(agentToolInputSchemas[name]),
+      inputSchema: toolParameters(agentToolInputSchemas[name]),
     }),
   ]),
 )
