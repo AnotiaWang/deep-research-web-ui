@@ -98,7 +98,7 @@ class UserStopError extends Error {
 const now = () => new Date().toISOString()
 const cloneThread = (thread: ResearchThread) => JSON.parse(JSON.stringify(thread)) as ResearchThread
 const REASONING_BOUNDARY_LOOKAHEAD = 256
-const STREAM_PUBLISH_INTERVAL_MS = 50
+const STREAM_PUBLISH_INTERVAL_MS = 16
 const UNSEGMENTED_SCRIPT =
   /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Thai}|\p{Script=Lao}|\p{Script=Khmer}|\p{Script=Myanmar}/u
 let reasoningSegmenter: Intl.Segmenter | undefined

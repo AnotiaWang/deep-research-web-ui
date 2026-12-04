@@ -619,10 +619,10 @@ it('coalesces 200 lead deltas per second, shares untouched branches and flushes 
       for (let index = 0; index < 100; index++) {
         yield { type: 'text-delta', delta: 't' }
         yield { type: 'reasoning-delta', delta: 'r' }
-        t.mock.timers.tick(10)
-        if (index === 4) freezeSnapshot(states.at(-1)!)
+        t.mock.timers.tick(4)
+        if (index === 3) freezeSnapshot(states.at(-1)!)
       }
-      assert.equal(states.length - start, 20)
+      assert.equal(states.length - start, 25)
       const firstFrame = states[start]!
       const lastFrame = states.at(-1)!
       assert.notEqual(firstFrame.messages, lastFrame.messages)

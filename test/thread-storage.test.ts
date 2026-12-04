@@ -351,7 +351,7 @@ it('publishes report drafts in frames and flushes the last delta on completion o
   for (const delta of ['# ', 'Report', '\n']) stream.enqueue(frame({ type: 'report_delta', delta }))
   await setImmediate()
   assert.deepEqual(drafts, [])
-  t.mock.timers.tick(50)
+  t.mock.timers.tick(16)
   assert.deepEqual(drafts, ['# Report\n'])
   stream.enqueue(frame({ type: 'report_delta', delta: 'Tail' }))
   stream.enqueue(
@@ -371,7 +371,7 @@ it('publishes report drafts in frames and flushes the last delta on completion o
   await run
   assert.deepEqual(drafts, ['# Report\n', '# Report\nTail', ''])
   assert.equal(store.activeThread?.reports[0]?.markdown, '# Report\nTail')
-  t.mock.timers.tick(50)
+  t.mock.timers.tick(16)
   assert.equal(harness.streamingReportMarkdown.value, '')
 
   turn = 0
@@ -385,7 +385,7 @@ it('publishes report drafts in frames and flushes the last delta on completion o
   assert.deepEqual(drafts, [])
   await harness.stop()
   await stoppedRun
-  t.mock.timers.tick(50)
+  t.mock.timers.tick(16)
   assert.deepEqual(drafts, ['Partial', ''])
   assert.equal(store.activeThread?.reports.length, 1)
 })

@@ -14,6 +14,9 @@
   const uiLocale = computed(() => uiLocales[locale.value as keyof typeof uiLocales] ?? en)
 
   useHead({
+    htmlAttrs: {
+      lang: () => uiLocale.value.code,
+    },
     title: 'DeepFolio',
     meta: [{ name: 'description', content: 'DeepFolio — Open-source Deep Research Workbench' }],
     link: [

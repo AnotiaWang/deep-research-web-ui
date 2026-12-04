@@ -68,7 +68,7 @@ type ThreadStore = ReturnType<typeof useThreadsStore>
 type Clarification = Extract<AssistantMessagePart, { type: 'clarification' }>
 type RunningThread = { controller: AgentLoopController; commands: number; flushReport: () => void }
 const SKIP_CLARIFICATION = 'Skip clarification and continue with the existing research request.'
-const REPORT_PUBLISH_INTERVAL_MS = 50
+const REPORT_PUBLISH_INTERVAL_MS = 16
 
 export function readClarificationReply(
   clarification: Clarification,

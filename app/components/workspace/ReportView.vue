@@ -63,10 +63,17 @@
   const copied = ref(false)
   let copyTimer: ReturnType<typeof setTimeout> | undefined
   let citationTimer: ReturnType<typeof setTimeout> | undefined
+  let followRafId: number | undefined
+  let lastHeadingRoot: HTMLElement | null | undefined
+  let lastHeadingSignature = ''
   let highlightedCitation: HTMLElement | undefined
 
   onBeforeUnmount(() => {
     clearTimeout(copyTimer)
+    if (followRafId !== undefined && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(followRafId)
+      followRafId = undefined
+    }
     clearCitationHighlight()
     emit('citation-body-ready', null)
   })
@@ -220,24 +227,35 @@
     },
     { immediate: true },
   )
+  const headingSignature = computed(() =>
+    renderedBlocks.value
+      .filter((block) => block.heading)
+      .map((block) => `${block.id}:${block.html ?? ''}`)
+      .join('\n'),
+  )
   watch(
     [article, renderedBlocks, () => activeReport.value?.id, printSources],
     ([root]) => {
-      headings.value = Array.from(
-        root?.querySelectorAll<HTMLElement>('[data-report-heading] > :is(h2, h3)') ?? [],
-        (element) => ({
-          id: element.parentElement!.dataset.reportHeading!,
-          level: element.tagName === 'H3' ? 3 : 2,
-          label: element.textContent?.trim() ?? '',
-          element,
-        }),
-      )
+      const nextSignature = headingSignature.value
+      if (root !== lastHeadingRoot || nextSignature !== lastHeadingSignature) {
+        lastHeadingRoot = root
+        lastHeadingSignature = nextSignature
+        headings.value = Array.from(
+          root?.querySelectorAll<HTMLElement>('[data-report-heading] > :is(h2, h3)') ?? [],
+          (element) => ({
+            id: element.parentElement!.dataset.reportHeading!,
+            level: element.tagName === 'H3' ? 3 : 2,
+            label: element.textContent?.trim() ?? '',
+            element,
+          }),
+        )
+      }
       emit('citation-body-ready', root)
-      followBottom()
+      scheduleFollowBottom()
     },
     { flush: 'post' },
   )
-  useResizeObserver([article, scroller], followBottom)
+  useResizeObserver([article, scroller], scheduleFollowBottom)
   useEventListener('beforeprint', () => {
     if (scroller.value?.clientHeight) article.value?.setAttribute('data-report-print', '')
   })
@@ -246,6 +264,19 @@
   function followBottom() {
     const el = scroller.value
     if (el?.clientHeight && props.streaming && following.value) el.scrollTop = el.scrollHeight
+  }
+
+  function scheduleFollowBottom() {
+    if (!props.streaming || !following.value) return
+    if (typeof window === 'undefined') {
+      followBottom()
+      return
+    }
+    if (followRafId !== undefined) return
+    followRafId = window.requestAnimationFrame(() => {
+      followRafId = undefined
+      followBottom()
+    })
   }
 
   function stopFollowing() {

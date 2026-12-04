@@ -3,10 +3,12 @@ Collapsed by default with a bounded, auto-scrolling tail preview while streaming
 so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash DOM. -->
 
 <script setup lang="ts">
+  import { useResizeObserver } from '@vueuse/core'
   import { extractReasoningPreview } from '~/utils/reasoning-preview'
 
-  const STREAM_THROTTLE_MS = 60
-  const EXPANDED_STREAM_THROTTLE_MS = 120
+  const STREAM_THROTTLE_MS = 16
+  const LARGE_EXPANDED_STREAM_THROTTLE_MS = 32
+  const LARGE_EXPANDED_TEXT_CHARS = 16_000
   const STICKY_BOTTOM_THRESHOLD_PX = 24
   const LEGACY_TRUNCATION_SUFFIX = '\n[Truncated]'
 
@@ -23,11 +25,17 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
   const renderedText = ref(modelValue.value ?? '')
   const previewRef = ref<HTMLElement | null>(null)
   const expandedRef = ref<HTMLElement | null>(null)
+  const previewOverflowing = ref(false)
   const stickToBottom = ref(true)
 
   let throttleTimer: ReturnType<typeof setTimeout> | null = null
   let waitingOnExpandedAppend = false
+  let lastFlushAt = -Infinity
   let scrollRafId: number | null = null
+
+  function nowMs() {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now()
+  }
 
   function clearThrottleTimer() {
     if (throttleTimer !== null) {
@@ -39,7 +47,14 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
 
   function flushRenderedText() {
     clearThrottleTimer()
+    lastFlushAt = nowMs()
     renderedText.value = modelValue.value ?? ''
+  }
+
+  function syncPreviewLayout(el: HTMLElement) {
+    const overflowing = el.scrollHeight > el.clientHeight + 1
+    previewOverflowing.value = overflowing
+    if (overflowing) el.scrollTop = el.scrollHeight
   }
 
   function scheduleScrollToBottom() {
@@ -48,7 +63,8 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       scrollRafId = null
       if (!isOpen.value) {
         const el = previewRef.value
-        if (el) el.scrollTop = el.scrollHeight
+        if (el) syncPreviewLayout(el)
+        else previewOverflowing.value = false
       } else if (stickToBottom.value) {
         const el = expandedRef.value
         if (el) el.scrollTop = el.scrollHeight
@@ -64,13 +80,20 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
         flushRenderedText()
         return
       }
+      const isLargeExpandedAppend =
+        isOpen.value &&
+        value.length > LARGE_EXPANDED_TEXT_CHARS &&
+        value.length > renderedText.value.length &&
+        value.startsWith(renderedText.value)
+      const delay = isLargeExpandedAppend ? LARGE_EXPANDED_STREAM_THROTTLE_MS : STREAM_THROTTLE_MS
+      const remaining = delay - (nowMs() - lastFlushAt)
+      if (remaining <= 0) {
+        flushRenderedText()
+        return
+      }
       if (throttleTimer === null) {
-        waitingOnExpandedAppend =
-          isOpen.value &&
-          value.length > renderedText.value.length &&
-          value.startsWith(renderedText.value)
-        const delay = waitingOnExpandedAppend ? EXPANDED_STREAM_THROTTLE_MS : STREAM_THROTTLE_MS
-        throttleTimer = setTimeout(flushRenderedText, delay)
+        waitingOnExpandedAppend = isLargeExpandedAppend
+        throttleTimer = setTimeout(flushRenderedText, remaining)
       }
     },
     { flush: 'post' },
@@ -81,6 +104,7 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
     (loading) => {
       if (!loading) {
         flushRenderedText()
+        previewOverflowing.value = false
       }
     },
   )
@@ -101,6 +125,9 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
   watch(
     [previewText, renderedText, isOpen],
     () => {
+      if (!props.loading || !previewText.value || isOpen.value) {
+        previewOverflowing.value = false
+      }
       if (!props.loading) return
       if (!isOpen.value || stickToBottom.value) {
         scheduleScrollToBottom()
@@ -108,6 +135,12 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
     },
     { immediate: true, flush: 'post' },
   )
+
+  useResizeObserver(previewRef, () => {
+    if (props.loading && !isOpen.value && previewRef.value) {
+      scheduleScrollToBottom()
+    }
+  })
 
   onMounted(() => {
     if (props.loading && (!isOpen.value || stickToBottom.value)) {
@@ -174,7 +207,8 @@ so long reasoning chains (e.g. DeepSeek/GLM) never flood the viewport or thrash 
       v-if="!isOpen && loading && previewText"
       ref="previewRef"
       aria-hidden="true"
-      class="reasoning-preview-mask h-20 cursor-pointer select-none overflow-hidden whitespace-pre-wrap break-words bg-[var(--ws-surface-subtle)]/40 px-3 pb-2 text-xs leading-5 text-[var(--ws-ink-muted)]"
+      class="max-h-20 cursor-pointer select-none overflow-hidden whitespace-pre-wrap break-words border-l border-[var(--ws-border-strong)] bg-[var(--ws-surface-subtle)]/40 px-3 py-1.5 text-xs leading-5 text-[var(--ws-ink-muted)]"
+      :class="previewOverflowing && 'reasoning-preview-mask'"
       @click="toggleOpen"
     >
       {{ previewText }}
