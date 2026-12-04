@@ -103,6 +103,7 @@ const allowedTags = [
 ]
 
 const allowedAttributes = [
+  'aria-label',
   'class',
   'colspan',
   'data-citation-index',
@@ -142,7 +143,9 @@ export function createCitationHtml(label: string, url: string, title: string) {
   const index = parseCitationIndex(label.match(/^\[(\d+)\]$/)?.[1])
   if (!safeUrl || index === undefined) return escapeHtml(label)
 
-  return `<sup class="citation-ref" data-citation-index="${index}"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(label)}</a></sup>`
+  // Use aria-label rather than title so the browser tooltip does not cover CitationPopover.
+  const ariaLabel = title ? `${label} ${title}` : label
+  return `<sup class="citation-ref" data-citation-index="${index}"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(ariaLabel)}">${escapeHtml(label)}</a></sup>`
 }
 
 export function parseCitationIndex(value: string | null | undefined) {
@@ -245,6 +248,7 @@ export function renderSafeMarkdown(
   const sanitized = DOMPurify.sanitize(rendered, {
     ALLOWED_TAGS: allowedTags,
     ALLOWED_ATTR: allowedAttributes,
+    ADD_URI_SAFE_ATTR: ['aria-label'],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
   })

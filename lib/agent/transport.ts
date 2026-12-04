@@ -204,20 +204,22 @@ export function buildCoreMessagesFromThread(
     const responsesReasoning =
       protocol === 'responses' && metadata?.type === 'responses' ? metadata.items : []
     const portableReasoning: ReasoningPart[] = []
-    if (protocol !== 'responses' && metadata?.type === 'openrouter-chat') {
-      portableReasoning.push({
-        type: 'reasoning',
-        text: reasoning,
-        providerOptions: { openrouter: { reasoning_details: metadata.details } },
-      })
-    } else if (
-      useNativeHistory &&
-      (reasoningReplay === 'all' ||
-        (calls.length &&
-          (reasoningReplay === 'tool-calls' ||
-            (reasoningReplay === 'tool-turn' && index > lastUserIndex))))
-    ) {
-      portableReasoning.push({ type: 'reasoning', text: reasoning })
+    if (protocol !== 'responses') {
+      if (metadata?.type === 'openrouter-chat') {
+        portableReasoning.push({
+          type: 'reasoning',
+          text: reasoning,
+          providerOptions: { openrouter: { reasoning_details: metadata.details } },
+        })
+      } else if (
+        useNativeHistory &&
+        (reasoningReplay === 'all' ||
+          (calls.length &&
+            (reasoningReplay === 'tool-calls' ||
+              (reasoningReplay === 'tool-turn' && index > lastUserIndex))))
+      ) {
+        portableReasoning.push({ type: 'reasoning', text: reasoning })
+      }
     }
     const responsesPart = ({
       summary,

@@ -403,6 +403,19 @@ it('rebuilds interrupted calls and caps results, trimming only older tool result
     type: 'reasoning',
     text: 'Reasoning to carry forward.',
   })
+  const responsesMessages = buildCoreMessagesFromThread({
+    ...projection,
+    mode: 'tools',
+    protocol: 'responses',
+  })
+  const responsesAssistants = responsesMessages.filter((message) => message.role === 'assistant')
+  assert.ok(
+    responsesAssistants.every(
+      (message) =>
+        Array.isArray(message.content) &&
+        message.content.every((part) => part.type !== 'reasoning'),
+    ),
+  )
   assert.deepEqual(
     results.map(({ toolCallId }) => toolCallId),
     ['call-1', 'call-2', 'call-3'],

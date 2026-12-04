@@ -20,10 +20,12 @@ describe('safe Markdown helpers', () => {
 
   it('escapes citation attributes and rejects unsafe links', () => {
     assert.equal(createCitationHtml('[1]', 'javascript:alert(1)', 'Unsafe'), '[1]')
+    const html = createCitationHtml('[1]', 'https://example.com/?q="unsafe"', 'A "quoted" <title>')
     assert.match(
-      createCitationHtml('[1]', 'https://example.com/?q="unsafe"', 'A "quoted" <title>'),
-      /href="https:\/\/example\.com\/\?q=%22unsafe%22".*title="A &quot;quoted&quot; &lt;title&gt;"/,
+      html,
+      /href="https:\/\/example\.com\/\?q=%22unsafe%22".*aria-label="\[1\] A &quot;quoted&quot; &lt;title&gt;"/,
     )
+    assert.doesNotMatch(html, /\btitle=/)
   })
 
   it('escapes HTML when a thread title is passed to the print iframe', () => {

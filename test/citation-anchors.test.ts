@@ -11,7 +11,11 @@ describe('citation anchors', () => {
       Array.from(html.matchAll(/data-citation-index="(\d+)"/g), (match) => match[1]),
       ['2', '15', '2'],
     )
-    assert.match(html, /target="_blank" rel="noopener noreferrer" title="Evidence">\[15\]<\/a>/)
+    assert.match(
+      html,
+      /target="_blank" rel="noopener noreferrer" aria-label="\[15\] Evidence">\[15\]<\/a>/,
+    )
+    assert.doesNotMatch(html, /\btitle=/)
   })
 
   it('keeps padded labels while emitting a canonical numeric anchor', () => {
@@ -45,7 +49,7 @@ describe('citation anchors', () => {
     assert.equal(createCitationHtml('<b>', 'https://example.com/', 'Invalid'), '&lt;b&gt;')
     assert.match(
       createCitationHtml('[1]', 'https://example.com/', 'A "quoted" <title>'),
-      /title="A &quot;quoted&quot; &lt;title&gt;"/,
+      /aria-label="\[1\] A &quot;quoted&quot; &lt;title&gt;"/,
     )
   })
 })

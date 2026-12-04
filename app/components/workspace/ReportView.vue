@@ -373,8 +373,13 @@
           :aria-label="$t('workspace.report.versionLabel')"
           :title="activeReport?.patchSummary"
           :disabled="streaming"
+          :content="{ align: 'start' }"
+          :ui="{
+            content: 'w-auto min-w-64 max-w-[min(22rem,calc(100vw-2rem))]',
+            item: 'px-2 py-1.5 gap-2',
+          }"
           size="xs"
-          class="min-w-0 max-w-48"
+          class="shrink-0"
           @update:model-value="emit('select-version', $event)"
         >
           <template #default>

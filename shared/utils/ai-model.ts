@@ -159,12 +159,16 @@ function getResponsesModel(
   const env = config.provider === 'openrouter' ? 'OPENROUTER_API_KEY' : 'OPENAI_API_KEY'
   const apiKey = anonymous ? '' : getProviderApiKey(config, env)
   const modelId = getOpenAiModelId(config.model)
-  // The SDK recognises bare GPT and o-series IDs but not gateway prefixes or bare Codex IDs.
-  const forceReasoning =
+  const nativeReasoningModel =
+    /^(?:o\d+(?:-|$)|gpt-(?:[5-9]|\d{2,})(?:[.-]|$))/.test(config.model) &&
+    !/^gpt-\d+-chat/.test(config.model)
+  // The SDK recognises bare GPT-5+/o-series IDs, not gateway prefixes, Codex IDs,
+  // or non-OpenAI reasoning models configured with an explicit reasoning effort.
+  const openAiReasoningId =
     /^codex(?:-|$)/.test(modelId) ||
-    (modelId !== config.model &&
-      /^(?:o[134](?:-|$)|gpt-[56](?:[.-]|$))/.test(modelId) &&
-      !/^gpt-5-chat(?:-|$)/.test(modelId))
+    (/^(?:o[134](?:-|$)|gpt-[56](?:[.-]|$))/.test(modelId) && !/^gpt-5-chat(?:-|$)/.test(modelId))
+  const forceReasoning = !nativeReasoningModel && (openAiReasoningId || Boolean(effort))
+  const isReasoningModel = nativeReasoningModel || forceReasoning
   const model = createOpenAI({
     baseURL: getResponsesBase(config),
     apiKey,
@@ -191,8 +195,8 @@ function getResponsesModel(
           const options: OpenAILanguageModelResponsesOptions = {
             store: false,
             include: ['reasoning.encrypted_content'],
-            reasoningSummary: 'auto',
             strictJsonSchema: false,
+            ...(isReasoningModel && effort !== 'none' && { reasoningSummary: 'auto' }),
             ...(effort && { reasoningEffort: effort }),
             ...(forceReasoning && { forceReasoning: true }),
           }

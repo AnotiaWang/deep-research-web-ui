@@ -94,12 +94,19 @@
     ...new Map(queryRows.value.map(({ query }) => [normalizeQueryKey(query), query])).values(),
   ])
   const sources = computed(() => {
-    const results = new Map<string, { url: string; title?: string; read: boolean }>()
+    const results = new Map<
+      string,
+      { url: string; href: string; domain: string; title?: string; read: boolean }
+    >()
     for (const node of linkedNodes.value) {
       for (const { url, title, sourceType } of node.discoveredSources ?? []) {
-        const previous = results.get(url)
-        results.set(url, {
+        const href = toSafeHttpUrl(url)
+        if (!href) continue
+        const previous = results.get(href)
+        results.set(href, {
           url,
+          href,
+          domain: previous?.domain ?? new URL(href).hostname,
           title: title ?? previous?.title,
           read: previous?.read || sourceType === 'page',
         })
@@ -108,13 +115,28 @@
     const urls = props.part.input.urls
     if (Array.isArray(urls)) {
       for (const url of urls) {
-        if (typeof url === 'string' && !results.has(url)) results.set(url, { url, read: false })
+        if (typeof url !== 'string') continue
+        const href = toSafeHttpUrl(url)
+        if (href && !results.has(href))
+          results.set(href, { url, href, domain: new URL(href).hostname, read: false })
       }
     }
-    return [...results.values()].flatMap((result) => {
-      const href = toSafeHttpUrl(result.url)
-      return href ? [{ ...result, href, domain: new URL(href).hostname }] : []
-    })
+    return [...results.values()]
+  })
+  const progressDetail = computed(() => {
+    const detail = props.part.progress?.detail?.trim()
+    if (!detail) return
+    const normalizedQuery = normalizeQueryKey(detail)
+    if (queries.value.some((query) => normalizeQueryKey(query) === normalizedQuery)) return
+    const tokens = detail.split(/,\s*/).filter(Boolean)
+    if (
+      tokens.length &&
+      tokens.every((token) =>
+        sources.value.some(({ url, href }) => url === token || href === toSafeHttpUrl(token)),
+      )
+    )
+      return
+    return detail
   })
   const assessments = computed(() =>
     linkedNodes.value.flatMap(({ searchAssessment }) =>
@@ -309,8 +331,8 @@
       <p v-else-if="status === 'no_evidence'" class="text-[var(--ws-accent-pending)]">{{
         $t('workspace.activity.noEvidence')
       }}</p>
-      <p v-else-if="part.progress?.detail" class="break-words text-[var(--ws-ink-secondary)]">{{
-        part.progress.detail
+      <p v-else-if="progressDetail" class="break-words text-[var(--ws-ink-secondary)]">{{
+        progressDetail
       }}</p>
       <div
         v-if="nodeId || (isReport && version)"
@@ -349,7 +371,7 @@
         v-else-if="
           !queries.length &&
           !sources.length &&
-          !part.progress?.detail &&
+          !progressDetail &&
           status !== 'error' &&
           status !== 'interrupted' &&
           status !== 'no_evidence'

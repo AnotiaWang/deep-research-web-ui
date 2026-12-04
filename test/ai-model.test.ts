@@ -213,7 +213,61 @@ it('sends the stateless Responses request, attribution and non-strict schema for
       },
     })
     for await (const part of result.fullStream) if (part.type === 'error') throw part.error
+    assert.deepEqual(await result.warnings, [])
     assert.deepEqual(await result.output, { answer: 'Done' })
+  }
+})
+
+it('sends Responses reasoning options without SDK warnings for gateway and non-reasoning models', async () => {
+  for (const { model, reasoningEffort, expectedReasoning } of [
+    {
+      model: 'group/deepseek-v4.1-flash',
+      reasoningEffort: 'high' as const,
+      expectedReasoning: { effort: 'high', summary: 'auto' },
+    },
+    {
+      model: 'group/deepseek-v4.1-flash',
+      reasoningEffort: 'none' as const,
+      expectedReasoning: { effort: 'none' },
+    },
+    {
+      model: 'group/deepseek-v4.1-flash',
+      reasoningEffort: undefined,
+      expectedReasoning: undefined,
+    },
+    {
+      model: 'gpt-4o',
+      reasoningEffort: undefined,
+      expectedReasoning: undefined,
+    },
+  ]) {
+    let body: Record<string, unknown> | undefined
+    const result = streamText({
+      model: getLanguageModel({
+        provider: 'openai-compatible',
+        model,
+        apiBase: 'https://gateway.example/v1',
+        protocol: 'responses',
+        reasoningEffort,
+        apiKey: 'provider-credential',
+        fetch: async (_input, init) => {
+          body = JSON.parse(String(init?.body))
+          return mockResponsesStream(model, {
+            type: 'message',
+            id: 'msg_answer',
+            text: 'Done',
+          })
+        },
+      }),
+      prompt: 'Answer',
+    })
+    for await (const part of result.fullStream) if (part.type === 'error') throw part.error
+    assert.deepEqual(
+      body?.reasoning,
+      expectedReasoning,
+      `${model} (${reasoningEffort ?? 'default'})`,
+    )
+    assert.deepEqual(await result.warnings, [], `${model} (${reasoningEffort ?? 'default'})`)
   }
 })
 

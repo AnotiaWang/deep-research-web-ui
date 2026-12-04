@@ -75,9 +75,20 @@
   type RailPart = Extract<AssistantMessagePart, { type: 'reasoning' | 'plan' | 'tool_call' }>
   type MessageGroup = { type: 'rail'; parts: RailPart[] } | Exclude<AssistantMessagePart, RailPart>
   function groupParts(parts: AssistantMessagePart[]): MessageGroup[] {
+    const hasPlan = parts.some((part) => part.type === 'plan')
+    const clarificationIds = new Set(
+      parts.flatMap((part) => (part.type === 'clarification' ? [part.requestId] : [])),
+    )
     const groups: MessageGroup[] = []
     for (const part of parts) {
       if (part.type === 'clarification' && part.supersededBySteering) continue
+      if (
+        part.type === 'tool_call' &&
+        part.status === 'completed' &&
+        ((part.toolName === 'update_plan' && hasPlan) ||
+          (part.toolName === 'ask_user' && clarificationIds.has(part.callId)))
+      )
+        continue
       if (part.type === 'text' || part.type === 'clarification') {
         groups.push(part)
         continue
