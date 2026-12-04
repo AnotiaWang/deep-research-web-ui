@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, it } from 'node:test'
+import { computed } from 'vue'
 import {
   MockLanguageModelV3,
   modelFinish,
@@ -12,13 +13,19 @@ import {
   runReadSourcesWorker,
   runSearchWorker,
   runWriteReportWorker,
+  type AutoReadPool,
   type SearchWorkerInput,
   type WorkerDeps,
 } from '~~/lib/agent/workers'
 import type { WebSearchFunction } from '~~/lib/core/web-search'
 import type { AgentToolProgressEvent } from '~~/shared/types/agent-thread'
 import { getSearchFailureReason } from '~~/shared/utils/search-failure'
-import { findReportBlocksForPatch } from '~~/shared/utils/report-revision'
+import {
+  findReportBlocksForPatch,
+  ReportRevisionValidationError,
+} from '~~/shared/utils/report-revision'
+import { normalizeReadableUrl } from '~~/shared/utils/source-url'
+import { createWorkspaceAgentTransport } from '~/composables/useAgentTransport'
 import { splitMarkdownBlocks } from '~/utils/markdown'
 
 const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
@@ -192,6 +199,108 @@ it('filters excluded domains, repairs invalid quotes once, and freezes filters a
     assert.equal(done.outcome.learnings[0]?.evidence?.excerpt, snippet)
     assert.equal(done.outcome.discoveredSources.length, 1)
     assert.equal(done.outcome.extractedSourceHashes[url]?.length, 1)
+    assert.deepEqual(done.outcome.tokenUsage, { inputTokens: 30, outputTokens: 3, totalTokens: 33 })
+  }
+})
+
+it('cleans and ranks provider results before publishing them or assigning extraction source IDs', async () => {
+  const foreignMirror = 'https://docs.example.com/ru/guide'
+  const preferredUrl = 'https://docs.example.com/zh/guide?utm_source=search'
+  const prompts = mockModel(
+    extraction([{ ...evidence, url: preferredUrl }], { relevantUrls: [preferredUrl] }),
+  )
+  const events = await collect(
+    runSearchWorker(input, {
+      ...deps,
+      webSearchFunction: async () => [
+        { url: foreignMirror, content: 'A localized guide.' },
+        { url: preferredUrl, content: snippet },
+        { url: 'https://docs.example.com/zh/guide#summary', content: 'Duplicate text.' },
+        { url: 'file:///unreadable', content: 'Invalid URL.' },
+      ],
+    }),
+  )
+  const completed = events.find(({ type }) => type === 'search_complete')!
+  assert.equal(completed.retrievedCount, 2)
+  assert.deepEqual(
+    completed.results.map(({ url }) => url),
+    [preferredUrl, foreignMirror],
+  )
+  assert.match(prompts[0]!, /source_id=\\"0\\"[^>]*\/zh\/guide/)
+  assert.doesNotMatch(prompts[0]!, /Duplicate text|Invalid URL/)
+  assert.equal(
+    events.find(({ type }) => type === 'worker_complete')?.outcome.learnings[0]?.url,
+    preferredUrl,
+  )
+})
+
+it('rewrites for missing primary evidence even after verifying a finding, and saves reading for the new SERP', async () => {
+  const officialUrl = 'https://example.com/docs'
+  const prompts = mockModel(
+    extraction([evidence, { ...evidence, learning: '42% of projects were complete.' }], {
+      primarySourceFound: false,
+      rewriteQuery: ' Official project results ',
+      readRequests: [{ sourceId: 0, question: 'What is the source?' }],
+    }),
+    extraction([]),
+    extraction([], {
+      primarySourceFound: true,
+      relevantUrls: [officialUrl],
+      readRequests: [{ sourceId: 0, question: 'How many pilots?' }],
+    }),
+    extraction([{ url: officialUrl, learning: 'Five pilots.', quote: fullPage }], {
+      relevantUrls: [officialUrl],
+    }),
+  )
+  const reads: string[] = []
+  const events = await collect(
+    runSearchWorker(
+      { ...input, plan: { ...input.plan, sourcePreference: 'primary' } },
+      {
+        ...deps,
+        webSearchFunction: async (query) =>
+          query === input.plan.query
+            ? [{ url, content: snippet }]
+            : [{ url: officialUrl, content: 'Official public results.' }],
+        readSource: async (url) => {
+          reads.push(url)
+          return { url, content: fullPage }
+        },
+      },
+    ),
+  )
+  assert.deepEqual(
+    events.filter(({ type }) => type === 'searching').map(({ query }) => query),
+    [input.plan.query, 'Official project results'],
+  )
+  assert.deepEqual(reads, [officialUrl])
+  assert.equal(prompts.length, 4)
+  assert.equal(events.find(({ type }) => type === 'worker_complete')?.outcome.learnings.length, 2)
+})
+
+it('rewrites an unanswered goal despite verified exclusions and rejects an equivalent rewrite', async () => {
+  for (const [rewriteQuery, searches] of [
+    ['Focused project query', 2],
+    ['  ORIGINAL   QUERY ', 1],
+  ] as const) {
+    const prompts = mockModel(
+      extraction([{ ...evidence, learning: 'The report is about completed projects.' }], {
+        goalAnswered: 'none',
+        rewriteQuery,
+      }),
+      extraction([evidence], {
+        goalAnswered: 'none',
+        rewriteQuery: 'Never attempt a third search',
+      }),
+    )
+    const events = await collect(
+      runSearchWorker(input, {
+        ...deps,
+        webSearchFunction: async () => [{ url, content: snippet }],
+      }),
+    )
+    assert.equal(events.filter(({ type }) => type === 'searching').length, searches)
+    assert.equal(prompts.length, searches)
   }
 })
 
@@ -225,6 +334,8 @@ it('extracts only freshly read pages while retaining both passes and billable UR
   assert.match(prompts[1]!, new RegExp(fullPage))
   assert.ok(!prompts[1]?.includes(snippet) && !prompts[1]?.includes(otherUrl))
   assert.match(prompts[1]!, /Were there pilots/)
+  assert.match(prompts[1]!, /Previously extracted learnings.*Twenty completed projects/)
+  assert.doesNotMatch(prompts[1]!, /Can we cross-check the pilots/)
   const reading = events.find(({ type }) => type === 'reading_source')
   assert.equal(reading?.passId, '1')
   assert.deepEqual(
@@ -261,6 +372,165 @@ it('extracts only freshly read pages while retaining both passes and billable UR
   assert.deepEqual(
     done.outcome.learnings.map(({ evidence }) => evidence?.sourceType),
     ['search-result', 'page'],
+  )
+  assert.deepEqual(done.outcome.assessment, {
+    resultsCount: 2,
+    relevantCount: 1,
+    findingsCount: 2,
+    verifiedCount: 2,
+    extractionRetried: false,
+    reason: 'verified',
+  })
+  for (const elapsed of Object.values(done.outcome.timings!)) {
+    assert.ok(Number.isFinite(elapsed) && elapsed > 0)
+  }
+})
+
+it('repairs partial page anchors with only the read page’s context and registers verified outbound links', async () => {
+  const otherUrl = 'https://example.com/unread'
+  const officialLink = 'https://example.com/docs/pilots'
+  const secondLink = 'https://example.com/docs/archive'
+  const quote = 'The report confirms that 5% of projects were pilots.'
+  const page = `${quote} See ${officialLink} and ${secondLink} and ${excludedUrl}.`
+  const onPage = { url, learning: 'The report concerns pilot projects.', quote }
+  const prompts = mockModel(
+    extraction([evidence], {
+      readRequests: [
+        { sourceId: 0, question: 'How many pilots were there?' },
+        { sourceId: 1, question: 'Unfunded question from another page.' },
+      ],
+      discoveredLinks: [{ url: officialLink }],
+    }),
+    extraction([onPage, { ...onPage, learning: '9% of projects were pilots.' }], {
+      discoveredLinks: [
+        { url: officialLink, title: 'Official docs' },
+        { url: excludedUrl },
+        { url: 'https://made-up.example.com/docs' },
+      ],
+    }),
+    extraction(
+      [
+        onPage,
+        { ...onPage, learning: '5% of projects were pilots.' },
+        { ...onPage, learning: '13% of projects were pilots.' },
+      ],
+      { discoveredLinks: [{ url: officialLink }, { url: secondLink }] },
+    ),
+  )
+  const events = await collect(
+    runSearchWorker(
+      { ...input, remainingReads: 1 },
+      {
+        ...deps,
+        webSearchFunction: async () => [
+          { url, content: snippet },
+          { url: otherUrl, content: 'A different snippet.' },
+        ],
+        readSource: async (address) => ({ url: address, content: page }),
+      },
+    ),
+  )
+  for (const prompt of prompts.slice(1)) {
+    assert.match(prompt, /How many pilots were there/)
+    assert.match(prompt, /Previously extracted learnings.*Twenty completed projects/)
+    assert.doesNotMatch(prompt, /Unfunded question|example.com\/unread/)
+  }
+  assert.equal(prompts.length, 3)
+  assert.match(prompts[2]!, /Missing anchors.*draftIndex.*1.*missingAnchors.*9/)
+  const outcome = events.find(({ type }) => type === 'worker_complete')!.outcome
+  assert.deepEqual(outcome.readUrlsAttempted, [url])
+  assert.deepEqual(outcome.discoveredLinks, [
+    { url: officialLink, title: 'Official docs' },
+    { url: secondLink },
+  ])
+  assert.deepEqual(outcome.assessment, {
+    resultsCount: 2,
+    relevantCount: 1,
+    findingsCount: 6,
+    verifiedCount: 3,
+    extractionRetried: true,
+    reason: 'verified',
+  })
+  assert.deepEqual(outcome.tokenUsage, { inputTokens: 30, outputTokens: 3, totalTokens: 33 })
+})
+
+it('shares the auto-read pool and skips a URL already reserved by a concurrent node', async () => {
+  const variant = `${url}?utm_source=other`
+  const secondUrl = 'https://example.com/second'
+  mockModel(
+    extraction([evidence], { readRequests: [{ sourceId: 0, question: 'Read first' }] }),
+    extraction([{ ...evidence, url: variant }], {
+      relevantUrls: [variant],
+      readRequests: [
+        { sourceId: 0, question: 'Duplicate read' },
+        { sourceId: 1, question: 'Read second' },
+      ],
+    }),
+  )
+  let remainingReads = 2
+  const inFlight = new Set<string>()
+  const pool: AutoReadPool = {
+    remainingReads: () => remainingReads,
+    reserve(candidates) {
+      const approved: string[] = []
+      for (const candidate of candidates) {
+        const normalized = normalizeReadableUrl(candidate)!
+        if (!remainingReads || inFlight.has(normalized)) continue
+        remainingReads--
+        inFlight.add(normalized)
+        approved.push(normalized)
+      }
+      return approved
+    },
+  }
+  const firstReadStarted = Promise.withResolvers<void>()
+  const finishFirstRead = Promise.withResolvers<undefined>()
+  const reads: string[] = []
+  const first = collect(
+    runSearchWorker(
+      { ...input, remainingReads: 0, autoReadPool: pool },
+      {
+        ...deps,
+        webSearchFunction: async () => [{ url, content: snippet }],
+        readSource: async (address) => {
+          reads.push(address)
+          firstReadStarted.resolve()
+          return finishFirstRead.promise
+        },
+      },
+    ),
+  )
+  await Promise.race([
+    firstReadStarted.promise,
+    first.then(() => assert.fail('First node completed without starting its read')),
+  ])
+  const second = await collect(
+    runSearchWorker(
+      { ...input, nodeId: '0-1', remainingReads: 0, autoReadPool: pool },
+      {
+        ...deps,
+        webSearchFunction: async () => [
+          { url: variant, content: snippet },
+          { url: secondUrl, content: 'Another candidate.' },
+        ],
+        readSource: async (address) => {
+          reads.push(address)
+          return undefined
+        },
+      },
+    ),
+  )
+  finishFirstRead.resolve(undefined)
+  assert.deepEqual(
+    (await first).find(({ type }) => type === 'worker_complete')?.outcome.readUrlsAttempted,
+    [url],
+  )
+  assert.deepEqual(reads, [url, secondUrl])
+  assert.equal(pool.remainingReads(), 0)
+  assert.deepEqual(second.find(({ type }) => type === 'reading_source')?.urls, [secondUrl])
+  assert.deepEqual(
+    second.find(({ type }) => type === 'worker_complete')?.outcome.readUrlsAttempted,
+    [secondUrl],
   )
 })
 
@@ -309,6 +579,79 @@ it('emits verified evidence before propagating an interruption during internal r
   assert.deepEqual(done?.outcome.readUrlsAttempted, [url])
 })
 
+it('emits an error outcome with the completed read when extraction times out without findings', async () => {
+  mockModel(extraction([]))
+  const controller = new AbortController()
+  const timeout = new DOMException('Worker deadline exceeded.', 'TimeoutError')
+  const events: AgentToolProgressEvent[] = []
+  const { plan: _plan, ...common } = input
+  const worker = runReadSourcesWorker(
+    { ...common, researchGoal: 'How many pilot projects?', urls: [url] },
+    { ...deps, signal: controller.signal, readSource: async () => ({ url, content: fullPage }) },
+  )
+  await assert.rejects(async () => {
+    for await (const event of worker) {
+      events.push(event)
+      if (event.type === 'extracting') controller.abort(timeout)
+    }
+  }, timeout)
+
+  assert.equal(events.find(({ type }) => type === 'read_target_complete')?.target.status, 'ok')
+  const done = events.at(-1)
+  assert.equal(done?.type, 'worker_complete')
+  assert.equal(done.outcome.status, 'error')
+  assert.equal(done.outcome.error, 'The agent tool timed out.')
+  assert.deepEqual(done.outcome.learnings, [])
+  assert.deepEqual(done.outcome.readUrlsAttempted, [url])
+  assert.ok(done.outcome.timings?.readMs && done.outcome.timings.readMs > 0)
+  assert.ok(done.outcome.timings?.extractMs && done.outcome.timings.extractMs > 0)
+})
+
+it('forwards the terminal evidence frame before the client tool deadline rejects', async (t) => {
+  mockModel(extraction([]))
+  const toolTimeoutMs = 1_000
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(globalThis, 'fetch', async (_endpoint, request: RequestInit) => {
+    assert.deepEqual(JSON.parse(String(request.body)), { urls: [url] })
+    return Response.json({ results: [{ url, content: fullPage }] })
+  })
+  const config = { config: { ai: deps.aiConfig, webSearch: { provider: 'keenable' } } }
+  for (const [key, value] of Object.entries({ computed, useConfigStore: () => config })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  const transport = createWorkspaceAgentTransport(
+    { public: { agentToolTimeoutMs: toolTimeoutMs } } as ReturnType<typeof useRuntimeConfig>,
+    config as ReturnType<typeof useConfigStore>,
+    { nuxt: { runWithContext: (run: () => unknown) => run() } as ReturnType<typeof useNuxtApp> },
+  )
+  const { plan: _plan, ...common } = input
+  const events: AgentToolProgressEvent[] = []
+  await assert.rejects(
+    async () => {
+      for await (const event of transport.runTool({
+        toolName: 'read_sources',
+        input: { ...common, researchGoal: 'How many pilot projects?', urls: [url] },
+      })) {
+        events.push(event)
+        if (event.type === 'extracting') t.mock.timers.tick(toolTimeoutMs)
+      }
+    },
+    { name: 'TimeoutError' },
+  )
+
+  const done = events.at(-1)
+  assert.equal(done?.type, 'worker_complete')
+  assert.equal(done.outcome.status, 'error')
+  assert.equal(done.outcome.error, 'The agent tool timed out.')
+  assert.deepEqual(done.outcome.readUrlsAttempted, [url])
+  assert.ok(done.outcome.timings)
+})
+
 it('focuses direct reads, skips failed pages, and excludes redirects to out-of-scope domains', async () => {
   const prompts = mockModel(
     extraction([{ url, learning: 'Five pilot projects.', quote: fullPage }]),
@@ -339,13 +682,23 @@ it('focuses direct reads, skips failed pages, and excludes redirects to out-of-s
 
 it('streams reports, keeps valid citation indices, and applies only validated report patches', async () => {
   const markdown = '# Summary\n\nOriginal [1].\n\n## Findings\n\nResult [1].'
-  const [block] = findReportBlocksForPatch(markdown, { headingQueries: ['Findings'] })
+  const [heading, block] = findReportBlocksForPatch(markdown, { headingQueries: ['Findings'] })
+  const patch = (body: string) => ({
+    patches: [
+      { id: heading!.id, markdown: heading!.markdown },
+      { id: block!.id, markdown: body },
+    ],
+  })
   const prompts = mockModel(
     `${markdown} Extra invalid number [99].\n\n## Sources\n\nSource links.`,
-    { patches: [{ id: block!.id, markdown: 'Revised [1].' }] },
+    patch('Revised [1].'),
     { patches: [{ id: block!.id, markdown: 'Invalid [2].' }] },
   )
-  const root = { rootQuery: 'Project results', learnings: [learning], language: 'en' }
+  const root = {
+    rootQuery: 'Project results',
+    learnings: [learning, { ...learning, learning: 'Unused learning.' }],
+    language: 'en',
+  }
   const written = await collect(
     runWriteReportWorker(
       { ...root, title: 'Summary', focusInstruction: 'Make it concise.', sections: ['Findings'] },
@@ -357,6 +710,10 @@ it('streams reports, keeps valid citation indices, and applies only validated re
   assert.match(prompts[0]!, /Requested title: Summary/)
   const report = written.find(({ type }) => type === 'report_complete')!.outcome
   assert.deepEqual(report.citedIndices, [1])
+  assert.equal(report.citationCount, 2)
+  assert.equal(report.citedCount, 1)
+  assert.equal(report.learningPoolCount, 2)
+  assert.deepEqual(report.tokenUsage, { inputTokens: 10, outputTokens: 1, totalTokens: 11 })
   assert.deepEqual(report.headings, ['Summary', 'Findings'])
   assert.doesNotMatch(report.markdown, /Sources/)
   const patchInput = {
@@ -370,9 +727,13 @@ it('streams reports, keeps valid citation indices, and applies only validated re
   const result = patched.find(({ type }) => type === 'report_complete')!.outcome
   assert.equal(result.markdown, markdown.replace('Result [1].', 'Revised [1].'))
   assert.equal(result.kind, 'patch_report')
+  assert.equal(result.citationCount, 2)
+  assert.equal(result.citedCount, 1)
+  assert.equal(result.learningPoolCount, 2)
   if (result.kind === 'patch_report') assert.deepEqual(result.changedBlockIds, [3])
   const invalid = await collect(runPatchReportWorker(patchInput, deps))
-  assert.match(invalid.find(({ type }) => type === 'worker_error')!.message, /invalid citations/)
+  assert.match(invalid.find(({ type }) => type === 'worker_error')!.message, /exactly once/)
+  assert.equal(prompts.length, 3)
   assert.equal(
     invalid.some(({ type }) => type === 'report_complete'),
     false,
@@ -384,6 +745,126 @@ it('streams reports, keeps valid citation indices, and applies only validated re
     missing.find(({ type }) => type === 'worker_error')!.message,
     /Available headings: Summary, Findings/,
   )
+})
+
+it('repairs only failed report blocks, preserving first-pass edits and the selected document intro', async () => {
+  const markdown = '# Report\n\nOriginal lead.\n\n## Findings\n\nOriginal finding [1].'
+  const targets = { headingQueries: ['Findings'], includeDocumentIntro: true }
+  const [title, intro, heading, finding] = findReportBlocksForPatch(markdown, targets)
+  const prompts = mockModel(
+    {
+      patches: [
+        { id: title!.id, markdown: title!.markdown },
+        { id: intro!.id, markdown: 'Updated lead.' },
+        { id: heading!.id, markdown: heading!.markdown },
+        { id: finding!.id, markdown: 'Invalid finding [99].' },
+      ],
+    },
+    { patches: [{ id: finding!.id, markdown: 'Updated finding [1].' }] },
+  )
+  const events = await collect(
+    runPatchReportWorker(
+      {
+        rootQuery: 'Project results',
+        currentReport: markdown,
+        currentCitationCount: 1,
+        learnings: [learning],
+        language: 'en',
+        instruction: 'Update the report.',
+        targetHeadings: targets.headingQueries,
+        includeDocumentIntro: targets.includeDocumentIntro,
+      },
+      deps,
+    ),
+  )
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[0]!, /Original lead/)
+  assert.match(prompts[1]!, /out_of_range_citation.*99/)
+  assert.match(prompts[1]!, /Original finding/)
+  assert.doesNotMatch(prompts[1]!, /Original lead|Updated lead/)
+  assert.equal(events.filter(({ type }) => type === 'report_complete').length, 1)
+  assert.equal(
+    events.some(({ type }) => type === 'report_delta'),
+    false,
+  )
+  const report = events.find(({ type }) => type === 'report_complete')!.outcome
+  assert.equal(report.markdown, '# Report\n\nUpdated lead.\n\n## Findings\n\nUpdated finding [1].')
+  assert.deepEqual(report.tokenUsage, { inputTokens: 20, outputTokens: 2, totalTokens: 22 })
+})
+
+it('throws the second patch validation error with block diagnostics and publishes no partial report', async () => {
+  const markdown = '# Report\n\nOne finding [1].'
+  const [block] = findReportBlocksForPatch(markdown, { citationNumbers: [1] })
+  const prompts = mockModel(
+    { patches: [{ id: block!.id, markdown: 'Invalid first [98].' }] },
+    { patches: [{ id: block!.id, markdown: 'Still invalid [99].' }] },
+  )
+  const events: AgentToolProgressEvent[] = []
+  await assert.rejects(
+    async () => {
+      for await (const event of runPatchReportWorker(
+        {
+          rootQuery: 'Project results',
+          currentReport: markdown,
+          currentCitationCount: 1,
+          learnings: [learning],
+          language: 'en',
+          instruction: 'Update the finding.',
+          targetCitations: [1],
+        },
+        deps,
+      ))
+        events.push(event)
+    },
+    (error: unknown) => {
+      assert.ok(error instanceof ReportRevisionValidationError)
+      assert.deepEqual(error.failedBlocks, [
+        {
+          blockId: block!.id,
+          rejectedMarkdown: 'Still invalid [99].',
+          issues: [
+            {
+              reason: 'out_of_range_citation',
+              invalidCitationNumbers: ['99'],
+              excerpt: 'Still invalid [99].',
+            },
+          ],
+        },
+      ])
+      return true
+    },
+  )
+  assert.equal(prompts.length, 2)
+  assert.equal(
+    events.some(({ type }) => type === 'report_complete' || type === 'report_delta'),
+    false,
+  )
+})
+
+it('omits usage when the SDK supplies no real token counts', async () => {
+  globals.getLanguageModel = () =>
+    new MockLanguageModelV3({
+      async doStream() {
+        const finish = modelFinish()
+        assert.equal(finish.type, 'finish')
+        finish.usage.inputTokens = {
+          total: undefined,
+          noCache: undefined,
+          cacheRead: undefined,
+          cacheWrite: undefined,
+        }
+        finish.usage.outputTokens = { total: undefined, text: undefined, reasoning: undefined }
+        return modelStream([...modelText('# Report\n\nA finding [1].'), finish])
+      },
+    })
+  const events = await collect(
+    runWriteReportWorker(
+      { rootQuery: 'Project results', learnings: [learning], language: 'en' },
+      deps,
+    ),
+  )
+  const report = events.find(({ type }) => type === 'report_complete')!.outcome
+  assert.equal(Object.hasOwn(report, 'tokenUsage'), false)
 })
 
 it('persists the generated H1 when a requested report title needs translation', async () => {

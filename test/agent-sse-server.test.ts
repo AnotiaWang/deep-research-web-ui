@@ -109,7 +109,7 @@ async function frames(stream: ReadableStream<Uint8Array>) {
     .map((line) => JSON.parse(line.slice(6)))
 }
 
-function openAiReply(content: string, toolInput?: string) {
+function openAiReply(content: string, toolInput?: string, withUsage = false) {
   const chunk = {
     id: 'chunk',
     object: 'chat.completion.chunk',
@@ -147,6 +147,7 @@ function openAiReply(content: string, toolInput?: string) {
         choices: [
           { index: 0, delta: {}, finish_reason: toolInput === undefined ? 'stop' : 'tool_calls' },
         ],
+        ...(withUsage && { usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } }),
       },
     ]
       .map((part) => `data: ${JSON.stringify(part)}\n\n`)
@@ -216,6 +217,8 @@ it('requires access, rejects an injected prompt, and sends server-built turn con
     resolvedMode: 'tools',
     provider: 'openai-compatible',
     model: config.public.aiModel,
+    apiProtocol: 'chat-completions',
+    searchProvider: 'youcom',
   })
   assert.equal(events[2].resolvedMode, 'json')
   assert.equal(events[4].result.resolvedMode, 'json')
@@ -280,6 +283,61 @@ it('sanitizes upstream and worker errors while preserving the core event types',
       message: 'AI provider access denied. Check the key and model permissions (HTTP 403).',
     },
   ])
+})
+
+it('projects actual server protocol and usage without exposing a private model alias', async (t) => {
+  const original = config.public.aiModel
+  config.public.aiModel = 'tenant-private-route'
+  t.after(() => {
+    config.public.aiModel = original
+  })
+  t.mock.method(globalThis, 'fetch', async () => openAiReply('Verified.', undefined, true))
+  const events = await frames(await turnHandler(request({ ...turn, mode: 'tools' }).event))
+  assert.equal(events[0].apiProtocol, 'chat-completions')
+  assert.equal(events[0].model, undefined)
+  assert.deepEqual(events.at(-1).result.tokenUsage, {
+    inputTokens: 10,
+    outputTokens: 4,
+    totalTokens: 14,
+  })
+  assert.doesNotMatch(
+    JSON.stringify(events),
+    /tenant-private-route|private-gateway|private-credential/,
+  )
+})
+
+it('streams actionable cases when both attempts to patch a report fail validation', async (t) => {
+  const currentReport = '# Existing\n\nEvidence [1].'
+  const blockId = currentReport.indexOf('Evidence')
+  const upstream = t.mock.method(globalThis, 'fetch', async () =>
+    openAiReply(
+      JSON.stringify({
+        patches: [{ id: blockId, markdown: 'Rejected content with evidence [7].' }],
+      }),
+    ),
+  )
+  const events = await frames(
+    await toolHandler(
+      request({
+        toolName: 'patch_report',
+        input: {
+          ...writeReport.input,
+          currentReport,
+          currentCitationCount: 1,
+          instruction: 'Revise the evidence.',
+          targetCitations: [1],
+          includeDocumentIntro: false,
+        },
+      }).event,
+    ),
+  )
+  assert.equal(upstream.mock.callCount(), 2)
+  assert.equal(events.at(-1).type, 'worker_error')
+  assert.match(events.at(-1).message, /Block 12: out_of_range_citation \(7\)/)
+  assert.deepEqual(events.at(-1).revisionIssues, [
+    { blockId, reason: 'out_of_range_citation', invalidCitationNumbers: ['7'] },
+  ])
+  assert.doesNotMatch(JSON.stringify(events), /Rejected content/)
 })
 
 it('round-trips encrypted Responses items and tool results through two stateless SSE requests', async (t) => {

@@ -111,7 +111,19 @@ it('caps both GenUI prompts and adds the chat instructions after the existing se
   const report = buildGenUIPrompt('report')
   for (const prompt of [chat, report]) assert.ok(countTokens(prompt) <= 450)
   assert.match(chat, /Max 1 per reply.*Never for greetings, clarification, short facts or progress/)
+  assert.match(chat, /Do not repeat the new report’s MetricGrid/)
   assert.match(report, /Max 1–3 per report/)
+  assert.doesNotMatch(report, /Do not repeat the new report/)
+  for (const prompt of [chat, report]) {
+    assert.match(
+      prompt,
+      /ChartBlock for comparable numbers, MetricGrid for key specs, ProsCons for tradeoffs/,
+    )
+    assert.match(
+      prompt,
+      /MetricCard\.unit only for numeric-only value strings; omit for "2 核 \/ 4 GB"/,
+    )
+  }
   const system = buildAgentSystemPrompt()
   assert.ok(system.endsWith(chat))
   assert.match(system, /Simple factual or current single-point lookups/)
@@ -134,8 +146,11 @@ it('advertises optional uiSpec with or without reply and streams it as one norma
     assert.equal(delta.delta, done.result.text)
     assert.equal(done.result.resolvedMode, 'json')
     assert.equal(delta.delta.startsWith(reply ? `${reply.trim()}\n\n` : '```spec'), true)
-    const spec = splitMixedMarkdownAndSpecs(delta.delta).find(({ type }) => type === 'spec')
+    const [spec, duplicate] = splitMixedMarkdownAndSpecs(delta.delta).filter(
+      ({ type }) => type === 'spec',
+    )
     assert.ok(spec?.spec && spec.closed)
+    assert.equal(duplicate, undefined)
     assert.deepEqual(spec.spec.elements.costs?.props.rows, costSpec().elements.costs?.props.rows)
     const instruction = userPrompt(requests[0]!)
     assert.match(instruction, /Optional uiSpec may carry one structured visual spec/)
@@ -247,9 +262,12 @@ it('patches a spec by source or heading and preserves its final top-level highli
   const blocks = findCitedReportBlocks(currentReport, 3)
   assert.equal(blocks.length, 1)
   assert.equal(blocks[0]?.markdown.trim().replaceAll('\r\n', '\n'), visual)
-  for (const targets of [{ citationNumbers: [3] }, { headingQueries: ['Costs'] }]) {
-    assert.deepEqual(findReportBlocksForPatch(currentReport, targets), blocks)
-  }
+  assert.deepEqual(findReportBlocksForPatch(currentReport, { citationNumbers: [3] }), blocks)
+  const [heading, ...section] = findReportBlocksForPatch(currentReport, {
+    headingQueries: ['Costs'],
+  })
+  assert.equal(heading?.markdown.trim(), '## Costs')
+  assert.deepEqual(section, blocks)
   const replacement = specToJsonlFence(costSpec(940))
   const patches = (markdown: string) => ({ patches: [{ id: blocks[0]!.id, markdown }] })
   for (const invalid of [costSpec(940, []), costSpec(940, [4])]) {

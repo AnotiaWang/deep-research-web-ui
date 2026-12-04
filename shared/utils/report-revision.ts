@@ -49,7 +49,11 @@ export function listReportHeadings(report: string, depth?: number): string[] {
 
 export function findReportBlocksForPatch(
   report: string,
-  targets: { citationNumbers?: readonly number[]; headingQueries?: readonly string[] },
+  targets: {
+    citationNumbers?: readonly number[]
+    headingQueries?: readonly string[]
+    includeDocumentIntro?: boolean
+  },
 ): ReportBlock[] {
   const citations = new Set(targets.citationNumbers)
   const normalizeHeading = (value: string) =>
@@ -59,23 +63,46 @@ export function findReportBlocksForPatch(
       .toLowerCase()
   const headings = (targets.headingQueries ?? []).map(normalizeHeading).filter(Boolean)
   let activeDepth: number | undefined
-  return locateReportBlocks(report, (token) => {
+  let firstH1 = true
+  let awaitingIntro = !!targets.includeDocumentIntro && !listReportHeadings(report, 1).length
+  const priority = new Set<number>()
+  const blocks = locateReportBlocks(report, (token, start) => {
     if (token.type === 'heading') {
-      if (activeDepth !== undefined && token.depth <= activeDepth) activeDepth = undefined
-      if (
-        activeDepth === undefined &&
-        headings.some((heading) => normalizeHeading(token.text).includes(heading))
-      ) {
-        activeDepth = token.depth
+      const heading = normalizeHeading(token.text)
+      const matched = headings.some((query) =>
+        token.depth === 1 ? heading === query : heading.includes(query),
+      )
+      if (token.depth === 1) {
+        activeDepth = undefined
+        awaitingIntro = matched || (firstH1 && !!targets.includeDocumentIntro)
+        firstH1 = false
+        if (awaitingIntro) priority.add(start)
+        return awaitingIntro
       }
-      return false
+      awaitingIntro = false
+      if (activeDepth !== undefined && token.depth <= activeDepth) activeDepth = undefined
+      if (matched) {
+        activeDepth ??= token.depth
+        priority.add(start)
+      }
+      return matched
+    }
+    if (awaitingIntro && token.type === 'paragraph') {
+      awaitingIntro = false
+      priority.add(start)
+      return true
     }
     return (
       activeDepth !== undefined ||
       (citations.size > 0 &&
         extractAllCitedIndices(token.raw, Infinity).some((index) => citations.has(index)))
     )
-  }).slice(0, 40)
+  })
+  const preferred = blocks.filter((block) => priority.has(block.id)).slice(0, 40)
+  const remaining = blocks
+    .filter((block) => !priority.has(block.id))
+    .slice(0, 40 - preferred.length)
+  return [...preferred, ...remaining].sort((a, b) => a.start - b.start)
 }
 
 export function stripReportSourcesSection(report: string): string {
@@ -96,7 +123,7 @@ export function stripReportSourcesSection(report: string): string {
 
 function locateReportBlocks(
   report: string,
-  matches: (token: ReturnType<typeof marked.lexer>[number]) => boolean,
+  matches: (token: ReturnType<typeof marked.lexer>[number], start: number) => boolean,
 ): ReportBlock[] {
   // Marked normalizes CRLF. Map its offsets back to the original imported text.
   const offsets: number[] = []
@@ -115,14 +142,14 @@ function locateReportBlocks(
     cursor = normalizedStart + token.raw.length
     const isSpec =
       token.type === 'code' && /^`{3,}/.test(token.raw) && /^spec$/i.test(token.lang?.trim() ?? '')
+    const start = offsets[normalizedStart]!
     if (
       !isMarkdownBlock(token) ||
       token.type === 'html' ||
       (token.type === 'code' && !isSpec) ||
-      !matches(token)
+      !matches(token, start)
     )
       continue
-    const start = offsets[normalizedStart]!
     const end = offsets[cursor]!
     blocks.push({ id: start, markdown: report.slice(start, end), start, end })
   }
@@ -141,39 +168,198 @@ const patchesSchema = z.object({
     .max(40),
 })
 
+export type ReportRevisionEdit = ReportRevision['blocks'][number]
+export type ReportRevisionOptions = { allowUncitedBlocks?: boolean }
+
+export type ReportRevisionIssue = {
+  reason: 'missing_citation' | 'out_of_range_citation' | 'citation_range' | 'invalid_heading'
+  invalidCitationNumbers: string[]
+  excerpt: string
+}
+
+export type FailedReportRevisionBlock = {
+  blockId: number
+  rejectedMarkdown: string
+  issues: ReportRevisionIssue[]
+}
+
+export type ReportRevisionValidation = {
+  validEdits: ReportRevisionEdit[]
+  failedBlocks: FailedReportRevisionBlock[]
+}
+
+export class ReportRevisionValidationError extends Error {
+  readonly failedBlocks: readonly FailedReportRevisionBlock[]
+
+  constructor(failedBlocks: readonly FailedReportRevisionBlock[]) {
+    const summary = failedBlocks.some(({ issues }) =>
+      issues.some(({ reason }) => reason !== 'invalid_heading'),
+    )
+      ? 'The revision contains missing or invalid citations.'
+      : 'The revision contains an invalid heading.'
+    const details = failedBlocks.map(({ blockId, issues }) => {
+      const reasons = issues.map(({ reason, invalidCitationNumbers, excerpt }) => {
+        const numbers = invalidCitationNumbers
+          .slice(0, 5)
+          .map((number) => (number.length > 20 ? `${number.slice(0, 20)}…` : number))
+        if (invalidCitationNumbers.length > numbers.length) numbers.push('…')
+        return `${reason}${numbers.length ? ` (${numbers.join(', ')})` : ''}: ${JSON.stringify(excerpt)}`
+      })
+      return `Block ${blockId}: ${reasons.join('; ')}`
+    })
+    super(`${summary} ${details.join(' | ')}`)
+    this.name = 'ReportRevisionValidationError'
+    this.failedBlocks = failedBlocks
+  }
+}
+
+const citationTag = /\[(\d+)\](?!\()/g
+const citationRange =
+  /(?<!\\)\[(?:(\d+)\][ \t]*[-–—][ \t]*\[(\d+)|(\d+)[ \t]*[-–—][ \t]*(\d+))\](?!\()/g
+
+function revisionExcerpt(markdown: string, index = 0): string {
+  return markdown
+    .slice(Math.max(0, index - 24), index + 96)
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function citationIssues(
+  markdown: string,
+  citationCount: number,
+  needsCitation: boolean,
+): ReportRevisionIssue[] {
+  // Inspect visible Markdown rather than treating JSONL paths or fields as citation text.
+  const visible = degradeSpecsInMarkdown(markdown)
+  const ranges = [...visible.matchAll(citationRange)]
+  const citations = extractAllCitedIndices(markdown, Infinity)
+  const invalidNumbers = new Set<string>()
+  let firstInvalidIndex: number | undefined
+  for (const match of visible.matchAll(citationTag)) {
+    const number = match[1]!
+    const index = Number(number)
+    if (index >= 1 && index <= citationCount) continue
+    invalidNumbers.add(number)
+    firstInvalidIndex ??= match.index
+  }
+  for (const range of ranges) {
+    for (const number of [range[1] ?? range[3]!, range[2] ?? range[4]!]) {
+      const index = Number(number)
+      if (index < 1 || index > citationCount) {
+        invalidNumbers.add(number)
+        firstInvalidIndex = Math.min(firstInvalidIndex ?? range.index, range.index)
+      }
+    }
+  }
+  const visibleInvalidIndices = new Set([...invalidNumbers].map(Number))
+  for (const index of citations) {
+    if (index > citationCount && !visibleInvalidIndices.has(index))
+      invalidNumbers.add(String(index))
+  }
+
+  const issues: ReportRevisionIssue[] = []
+  if (ranges.length) {
+    issues.push({
+      reason: 'citation_range',
+      invalidCitationNumbers: [],
+      excerpt: revisionExcerpt(visible, ranges[0]!.index),
+    })
+  }
+  if (invalidNumbers.size) {
+    issues.push({
+      reason: 'out_of_range_citation',
+      invalidCitationNumbers: [...invalidNumbers],
+      excerpt: revisionExcerpt(visible || markdown, firstInvalidIndex),
+    })
+  }
+  if (!issues.length && needsCitation && !citations.length) {
+    issues.push({
+      reason: 'missing_citation',
+      invalidCitationNumbers: [],
+      excerpt: revisionExcerpt(visible || markdown),
+    })
+  }
+  return issues
+}
+
+/** Response shape and source mismatches are fatal; content issues can be repaired by block ID. */
+export function validateReportRevision(
+  report: string,
+  blocks: readonly ReportBlock[],
+  response: unknown,
+  citationCount: number,
+  options?: ReportRevisionOptions,
+): ReportRevisionValidation {
+  const { patches } = patchesSchema.parse(response)
+  const patchMap = new Map(patches.map((patch) => [patch.id, patch.markdown]))
+  const blockIds = new Set(blocks.map(({ id }) => id))
+  if (
+    patchMap.size !== patches.length ||
+    blockIds.size !== blocks.length ||
+    patchMap.size !== blockIds.size ||
+    patches.some(({ id }) => !blockIds.has(id))
+  ) {
+    throw new Error('The revision must include each selected block exactly once.')
+  }
+
+  const validEdits: ReportRevisionEdit[] = []
+  const failedBlocks: FailedReportRevisionBlock[] = []
+  let previousEnd = 0
+  for (const block of [...blocks].sort((a, b) => a.start - b.start)) {
+    if (
+      !Number.isInteger(block.start) ||
+      !Number.isInteger(block.end) ||
+      block.start < previousEnd ||
+      block.end <= block.start ||
+      block.end > report.length ||
+      report.slice(block.start, block.end) !== block.markdown
+    ) {
+      throw new Error('The revision does not match the original report.')
+    }
+    previousEnd = block.end
+    const replacement = patchMap.get(block.id)!
+    const [original] = marked.lexer(block.markdown, markdownLexerOptions)
+    const isHeading = original?.type === 'heading'
+    const needsCitation =
+      !isHeading &&
+      (!options?.allowUncitedBlocks ||
+        extractAllCitedIndices(block.markdown, Infinity).length > 0 ||
+        /\[0+\](?!\()/.test(degradeSpecsInMarkdown(block.markdown)))
+    const issues = citationIssues(replacement, citationCount, needsCitation)
+    if (isHeading) {
+      const [heading, extra] = marked.lexer(replacement, markdownLexerOptions)
+      if (heading?.type !== 'heading' || heading.depth !== original.depth || extra) {
+        issues.push({
+          reason: 'invalid_heading',
+          invalidCitationNumbers: [],
+          excerpt: revisionExcerpt(replacement),
+        })
+      }
+    }
+    if (issues.length)
+      failedBlocks.push({ blockId: block.id, rejectedMarkdown: replacement, issues })
+    else validEdits.push({ id: block.id, markdown: replacement })
+  }
+  return { validEdits, failedBlocks }
+}
+
 /** Validate the whole response before changing anything; untouched bytes stay intact. */
 export function applyReportRevision(
   report: string,
-  blocks: ReportBlock[],
+  blocks: readonly ReportBlock[],
   response: unknown,
   citationCount: number,
-  options?: { allowUncitedBlocks?: boolean },
-) {
-  const { patches } = patchesSchema.parse(response)
-  const patchMap = new Map(patches.map((patch) => [patch.id, patch.markdown]))
-  if (patchMap.size !== patches.length || patchMap.size !== blocks.length) {
-    throw new Error('The revision must include each selected block exactly once.')
-  }
-  const zeroCitation = /\[0+\](?!\()/
-  const hasZeroCitation = (markdown: string) =>
-    zeroCitation.test(markdown) && zeroCitation.test(degradeSpecsInMarkdown(markdown))
-  for (const block of blocks) {
-    const replacement = patchMap.get(block.id)
-    if (!replacement || report.slice(block.start, block.end) !== block.markdown) {
-      throw new Error('The revision does not match the original report.')
-    }
-    const citations = extractAllCitedIndices(replacement, Infinity)
-    if (
-      (!citations.length &&
-        (!options?.allowUncitedBlocks ||
-          extractAllCitedIndices(block.markdown, Infinity).length ||
-          hasZeroCitation(block.markdown))) ||
-      citations.some((index) => index > citationCount) ||
-      hasZeroCitation(replacement)
-    ) {
-      throw new Error('The revised block contains missing or invalid citations.')
-    }
-  }
+  options?: ReportRevisionOptions,
+): { markdown: string; changedBlockIds: number[] } {
+  const { validEdits, failedBlocks } = validateReportRevision(
+    report,
+    blocks,
+    response,
+    citationCount,
+    options,
+  )
+  if (failedBlocks.length) throw new ReportRevisionValidationError(failedBlocks)
+  const patchMap = new Map(validEdits.map(({ id, markdown }) => [id, markdown]))
   let markdown = ''
   let cursor = 0
   const changedRanges: Array<{ start: number; end: number }> = []
@@ -187,11 +373,13 @@ export function applyReportRevision(
     let replacement = patchMap.get(block.id)!.trimEnd()
     if (block.markdown.includes('\r\n')) replacement = replacement.replace(/\r?\n/g, '\r\n')
     const normalized = normalize(replacement)
-    if (normalize(block.markdown.trim()) !== normalized) {
+    const unchangedBlock = normalize(block.markdown.trim()) === normalized
+    if (!unchangedBlock) {
       changedRanges.push({ start: normalizedLength, end: normalizedLength + normalized.length })
     }
-    markdown += replacement + trailing
-    normalizedLength += normalized.length + normalize(trailing).length
+    const revisedBlock = unchangedBlock ? block.markdown : replacement + trailing
+    markdown += revisedBlock
+    normalizedLength += normalize(revisedBlock).length
     cursor = block.end
   }
   markdown += report.slice(cursor)

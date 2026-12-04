@@ -2,7 +2,12 @@ import type { AgentTransport } from '~~/lib/agent/transport'
 import { normalizeConcurrencyLimit } from '~~/lib/core/rate-limit'
 import type { AgentToolProgressEvent, BlackboardBudget } from '~~/shared/types/agent-thread'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
-import { abortable, OperationTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
+import {
+  abortable,
+  isTimeoutError,
+  OperationTimeoutError,
+  throwIfAborted,
+} from '~~/shared/utils/abort'
 import {
   agentApiLimits,
   projectAgentHistory,
@@ -64,6 +69,7 @@ async function* withTimeout<T>(
   timeoutMs: number,
   callerSignal: AbortSignal | undefined,
   run: (signal: AbortSignal) => AsyncIterable<T>,
+  keepOnTimeout?: (event: T) => boolean,
 ): AsyncGenerator<T> {
   throwIfAborted(callerSignal)
   const controller = new AbortController()
@@ -74,7 +80,13 @@ async function* withTimeout<T>(
   }, timeoutMs)
   try {
     for await (const event of run(controller.signal)) {
-      throwIfAborted(controller.signal)
+      if (
+        controller.signal.aborted &&
+        (callerSignal?.aborted ||
+          !isTimeoutError(controller.signal.reason) ||
+          !keepOnTimeout?.(event))
+      )
+        throwIfAborted(controller.signal)
       yield event
     }
     throwIfAborted(controller.signal)
@@ -118,7 +130,7 @@ export function createServerAgentTransport(
   return {
     mode: 'server',
     getCapabilities: () => options.capabilities,
-    runTurn({ signal, ...body }) {
+    runTurn({ signal, onRunMeta, ...body }) {
       return withTimeout(options.turnTimeoutMs, signal, async function* (combinedSignal) {
         const { projectAgentBlackboardContext } = await abortable(
           import('~~/lib/agent/prompts'),
@@ -163,7 +175,15 @@ export function createServerAgentTransport(
           },
           combinedSignal,
         )) {
-          if (event.type !== 'meta') yield event
+          if (event.type === 'meta') {
+            onRunMeta?.({
+              mode: 'server',
+              aiProvider: event.provider,
+              aiModel: event.model,
+              apiProtocol: event.apiProtocol,
+              searchProvider: event.searchProvider,
+            })
+          } else yield event
         }
       })
     },
@@ -176,6 +196,7 @@ export function createServerAgentTransport(
             remainingReads: Math.min(SERVER_BUDGET_LIMIT, body.input.remainingReads),
           }),
         }
+        if ('autoReadPool' in input) delete input.autoReadPool
         for await (const event of post<AgentToolSSEEvent>(
           '/api/agent/tool',
           { toolName: body.toolName, input },
@@ -265,9 +286,15 @@ export function createWorkspaceAgentTransport(
       })
     },
     runTool(request) {
-      return withTimeout(timeouts.toolTimeoutMs, request.signal, async function* (signal) {
-        yield* (await loadLocal(signal)).runTool({ ...request, signal })
-      })
+      return withTimeout(
+        timeouts.toolTimeoutMs,
+        request.signal,
+        async function* (signal) {
+          yield* (await loadLocal(signal)).runTool({ ...request, signal })
+        },
+        // Account for completed reads and retain the worker's terminal error before throwing.
+        (event) => event.type === 'worker_complete',
+      )
     },
   }
 }

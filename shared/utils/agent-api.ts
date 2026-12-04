@@ -8,6 +8,7 @@ import type {
   PlanStep,
   ReasoningProviderMetadata,
   ThreadMessage,
+  ThreadRunMeta,
 } from '~~/shared/types/agent-thread'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import { researchInputLimits, researchRequestLimits } from '~~/shared/utils/research-input'
@@ -19,6 +20,18 @@ export const searchLanguageSchema = z
   .max(researchRequestLimits.language)
   .transform((value) => value.trim().split(/[-_]/)[0]?.toLowerCase())
   .pipe(z.enum(['en', 'zh', 'nl', 'ko', 'ja']))
+
+export const searchProviderSchema = z.enum([
+  'tavily',
+  'firecrawl',
+  'crw',
+  'google-pse',
+  'youcom',
+  'parallel',
+  'serply',
+  'keenable',
+  'exa',
+] as const satisfies readonly ConfigWebSearchProvider[])
 
 export const SERVER_TOOL_NAMES = [
   'research_search',
@@ -368,19 +381,7 @@ export const agentTurnRequestSchema = z.strictObject({
   }),
   language,
   searchLanguage: searchLanguageSchema.optional(),
-  searchProvider: z
-    .enum([
-      'tavily',
-      'firecrawl',
-      'crw',
-      'google-pse',
-      'youcom',
-      'parallel',
-      'serply',
-      'keenable',
-      'exa',
-    ] as const satisfies readonly ConfigWebSearchProvider[])
-    .optional(),
+  searchProvider: searchProviderSchema.optional(),
   mode: z.enum(['auto', 'tools', 'json']).default('auto'),
 })
 
@@ -435,6 +436,7 @@ export const patchReportToolInputSchema = z
     targetCitations: z.array(z.number().int().positive()).max(10).optional(),
     targetHeadings: z.array(boundedText(200)).max(6).optional(),
     targetLearning: boundedText(researchLearningLimits.learning).optional(),
+    includeDocumentIntro: z.boolean().optional(),
   })
   .refine(
     (input) => Boolean(input.targetCitations?.length || input.targetHeadings?.length),
@@ -593,5 +595,13 @@ export type AgentToolServerError = {
   nodeId?: string
 }
 export type AgentTurnSSEEvent =
-  AgentTurnEvent | { type: 'meta'; resolvedMode: 'tools' | 'json'; model: string; provider: string }
+  | AgentTurnEvent
+  | {
+      type: 'meta'
+      resolvedMode: 'tools' | 'json'
+      provider?: ThreadRunMeta['aiProvider']
+      model?: string
+      apiProtocol?: ThreadRunMeta['apiProtocol']
+      searchProvider?: ThreadRunMeta['searchProvider']
+    }
 export type AgentToolSSEEvent = AgentToolProgressEvent | AgentToolServerError

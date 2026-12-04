@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { finalizeLearningsFromSearchResults } from '~~/shared/utils/search-learning'
+import {
+  finalizeLearningsFromSearchResults,
+  type LearningAnchorFailure,
+} from '~~/shared/utils/search-learning'
 import type { WebSearchResult } from '~~/shared/types/types'
 
 export const searchAssessmentSchema = z.object({
@@ -21,7 +24,7 @@ export const searchAssessmentSchema = z.object({
 
 export type SearchAssessment = z.infer<typeof searchAssessmentSchema>
 
-/** Relevance is model-assessed; source membership and excerpt matching are deterministic. */
+/** Relevance is model-assessed; source, excerpt, and anchor matching are deterministic. */
 export function assessSearchLearnings(
   drafts: Parameters<typeof finalizeLearningsFromSearchResults>[0],
   results: WebSearchResult[],
@@ -29,7 +32,10 @@ export function assessSearchLearnings(
   extractionRetried = false,
 ) {
   const relevant = results.filter((item) => relevantUrls.includes(item.url))
-  const candidates = finalizeLearningsFromSearchResults(drafts, relevant)
+  const anchorFailures: LearningAnchorFailure[] = []
+  const candidates = finalizeLearningsFromSearchResults(drafts, relevant, undefined, (failure) => {
+    anchorFailures.push(failure)
+  })
   const learnings = candidates.filter((item) => !!item.evidence)
   const assessment: SearchAssessment = {
     reason: learnings.length
@@ -51,5 +57,33 @@ export function assessSearchLearnings(
     verifiedCount: learnings.length,
     extractionRetried,
   }
-  return { learnings, assessment }
+  return { learnings, assessment, anchorFailures }
+}
+
+const failurePriority = [
+  'unmatched_quotes',
+  'unmatched_sources',
+  'no_findings',
+  'irrelevant',
+  'already_extracted',
+  'no_results',
+] as const
+
+/** Keep the initial result/relevance counts; pass the final deduplicated verified count. */
+export function mergeSearchAssessments(
+  initial: SearchAssessment,
+  subsequent: readonly SearchAssessment[],
+  verifiedCount: number,
+): SearchAssessment {
+  const passes = [initial, ...subsequent]
+  return {
+    ...initial,
+    reason: verifiedCount
+      ? 'verified'
+      : (failurePriority.find((reason) => passes.some((pass) => pass.reason === reason)) ??
+        'no_findings'),
+    findingsCount: passes.reduce((count, pass) => count + pass.findingsCount, 0),
+    verifiedCount,
+    extractionRetried: passes.some((pass) => pass.extractionRetried),
+  }
 }

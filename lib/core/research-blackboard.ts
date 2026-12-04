@@ -36,6 +36,27 @@ export type PlannedReadTask = {
   nodeId: string
   parentNodeId: string
 }
+export type DiscoveredLink = { url: string; title?: string }
+export type ReadTaskCandidate = { urls: string[]; researchGoal: string; parentNodeId?: string }
+export type ReadTaskPlanningOptions = {
+  maxCount: number
+  remainingReads: number
+  maxUrlsPerTask?: number
+  independentReadBudget?: boolean
+}
+export type ReadTaskSkip = {
+  url: string
+  reason:
+    | 'invalid_url'
+    | 'excluded_domain'
+    | 'already_read'
+    | 'already_attempted'
+    | 'not_discovered'
+    | 'duplicate'
+    | 'over_budget'
+}
+export type ReadTaskPlan = { tasks: PlannedReadTask[]; skipped: ReadTaskSkip[] }
+
 export interface ScopeConstraintsPatch extends SearchConstraints {
   clearTimeWindow?: boolean
   includeDomainsMode?: 'merge' | 'replace'
@@ -159,7 +180,9 @@ function buildBlackboard(
   let round = 1
   let usedSearches = restoredBudget?.usedSearches ?? 0
   let usedReads = restoredBudget?.usedReads ?? 0
-  const attemptedReadUrls = new Set(snapshot?.attemptedReadUrls)
+  const attemptedReadUrls = new Set(
+    snapshot?.attemptedReadUrls.flatMap((url) => normalizeReadableUrl(url) ?? []),
+  )
   const { excludeDomains, scopeNotes, ...searchConstraints } = baseConstraints ?? {}
   let scope = snapshot?.scopeConstraints ?? {
     searchConstraints: {
@@ -178,9 +201,8 @@ function buildBlackboard(
   mergeExtractedSourceHashes(snapshot?.extractedSourceHashes ?? {})
   const pendingNodeIds = new Map<string, string | undefined>()
   const pendingReads = new Map<string, string[]>()
-  const discoveredSources = new Map(
-    snapshot?.discoveredSources.map((source) => [source.url, source]),
-  )
+  const discoveredSources = new Map<string, BlackboardSourceCandidate>()
+  for (const source of snapshot?.discoveredSources ?? []) registerDiscoveredSource(source)
   let learnings: BlackboardLearning[] =
     snapshot?.learnings ??
     deduplicateLearnings(initialLearnings).map((learning) => ({
@@ -365,13 +387,15 @@ function buildBlackboard(
 
   function grantFollowUpBudget(
     options?: Partial<Record<keyof typeof FOLLOWUP_BUDGET_TOPUP, number>>,
-  ) {
+  ): { maxSearches: number; maxReads: number } {
     const { minRemainingSearches, addSearches, minRemainingReads, addReads } = {
       ...FOLLOWUP_BUDGET_TOPUP,
       ...options,
     }
-    if (remainingSearches() < minRemainingSearches) maxSearches += addSearches
-    if (remainingReads() < minRemainingReads) maxReads += addReads
+    if (remainingSearches() < minRemainingSearches)
+      maxSearches = Math.max(maxSearches + addSearches, usedSearches + minRemainingSearches)
+    if (remainingReads() < minRemainingReads)
+      maxReads = Math.max(maxReads + addReads, usedReads + minRemainingReads)
     return { maxSearches, maxReads }
   }
 
@@ -417,29 +441,38 @@ function buildBlackboard(
     })
   }
 
+  function registerDiscoveredSource(source: BlackboardSourceCandidate): void {
+    const url = normalizeReadableUrl(source.url)
+    if (!url) return
+    const candidate = discoveredSources.get(url)
+    if (candidate) {
+      candidate.title ||= source.title
+      candidate.publishedAt ||= source.publishedAt
+      candidate.read ||= source.read
+    } else {
+      discoveredSources.set(url, { ...source, url })
+    }
+  }
+
   function recordDiscoveredSources(
     nodeId: string,
-    results: Pick<WebSearchResult, 'url' | 'title' | 'publishedAt' | 'sourceType'>[],
+    results: readonly Pick<WebSearchResult, 'url' | 'title' | 'publishedAt' | 'sourceType'>[],
   ): void {
-    for (const result of results) {
-      const url = normalizeReadableUrl(result.url)
-      if (!url) continue
-      const candidate = discoveredSources.get(url)
-      const read = result.sourceType === 'page'
-      if (candidate) {
-        candidate.title ||= result.title
-        candidate.publishedAt ||= result.publishedAt
-        candidate.read ||= read
-      } else {
-        discoveredSources.set(url, {
-          url,
-          title: result.title,
-          publishedAt: result.publishedAt,
-          sourceNodeId: nodeId,
-          read,
-        })
-      }
-    }
+    for (const { url, title, publishedAt, sourceType } of results)
+      registerDiscoveredSource({
+        url,
+        title,
+        publishedAt,
+        sourceNodeId: nodeId,
+        read: sourceType === 'page',
+      })
+  }
+
+  function recordDiscoveredLinks(nodeId: string, links: readonly DiscoveredLink[]): void {
+    recordDiscoveredSources(
+      nodeId,
+      links.filter(({ url }) => !isExcludedSource(url, scope.excludeDomains)),
+    )
   }
 
   function markSourceRead(url: string): void {
@@ -467,14 +500,16 @@ function buildBlackboard(
   }
 
   function planReadTasks(
-    candidates: Array<{ urls: string[]; researchGoal: string; parentNodeId?: string }>,
-    options: {
-      maxCount: number
-      remainingReads: number
-      maxUrlsPerTask?: number
-      independentReadBudget?: boolean
-    },
+    candidates: ReadTaskCandidate[],
+    options: ReadTaskPlanningOptions,
   ): PlannedReadTask[] {
+    return planReadTasksDetailed(candidates, options).tasks
+  }
+
+  function planReadTasksDetailed(
+    candidates: ReadTaskCandidate[],
+    options: ReadTaskPlanningOptions,
+  ): ReadTaskPlan {
     const independent = options.independentReadBudget
     const taskLimit = independent ? options.maxCount : taskPlanningLimit(options.maxCount)
     const perTaskLimit = Math.floor(options.maxUrlsPerTask ?? sourceReadLimits.perNode)
@@ -484,26 +519,32 @@ function buildBlackboard(
         ? Math.min(options.remainingReads, remainingReads() - reservedUrls.size)
         : options.remainingReads,
     )
-    if (!(taskLimit > 0 && perTaskLimit > 0 && readsLeft > 0)) return []
-
     const tasks: PlannedReadTask[] = []
+    const skipped: ReadTaskSkip[] = []
     for (const { urls: requestedUrls, researchGoal, parentNodeId } of candidates) {
-      if (tasks.length >= taskLimit || readsLeft === 0) break
       const urlLimit = Math.min(perTaskLimit, readsLeft)
       const urls: string[] = []
       for (const requestedUrl of requestedUrls) {
-        if (urls.length >= urlLimit) break
         const url = normalizeReadableUrl(requestedUrl)
-        if (
-          !url ||
-          reservedUrls.has(url) ||
-          hasReadAttempt(url) ||
-          isExcludedSource(url, scope.excludeDomains) ||
-          discoveredSources.get(url)?.read !== false
-        )
+        if (!url) {
+          skipped.push({ url: requestedUrl, reason: 'invalid_url' })
           continue
-        urls.push(url)
-        reservedUrls.add(url)
+        }
+        const source = discoveredSources.get(url)
+        let reason: ReadTaskSkip['reason'] | undefined
+        if (isExcludedSource(url, scope.excludeDomains)) reason = 'excluded_domain'
+        else if (source?.read) reason = 'already_read'
+        else if (attemptedReadUrls.has(url)) reason = 'already_attempted'
+        else if (!source) reason = 'not_discovered'
+        else if (reservedUrls.has(url)) reason = 'duplicate'
+        else if (!(tasks.length < taskLimit && urls.length < urlLimit)) reason = 'over_budget'
+
+        if (reason) {
+          skipped.push({ url: requestedUrl, reason })
+        } else {
+          urls.push(url)
+          reservedUrls.add(url)
+        }
       }
       const firstUrl = urls[0]
       if (!firstUrl) continue
@@ -520,7 +561,7 @@ function buildBlackboard(
       readsLeft -= urls.length
       tasks.push({ action: 'read', urls, researchGoal, query, ...node })
     }
-    return tasks
+    return { tasks, skipped }
   }
 
   function recordTaskOutcome({
@@ -625,11 +666,13 @@ function buildBlackboard(
     recordExtractedSources,
     isSourceCovered,
     recordDiscoveredSources,
+    recordDiscoveredLinks,
     markSourceRead,
     isDiscoveredUrl,
     getUnreadSourceCandidates,
     planTasks,
     planReadTasks,
+    planReadTasksDetailed,
     recordTaskOutcome,
     remainingSearches,
     remainingReads,

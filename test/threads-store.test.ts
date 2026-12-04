@@ -298,3 +298,33 @@ it('captures a pre-eviction backup and protects running threads at the 100-threa
   t.mock.timers.tick(1000)
   store.endThreadRun(first.id)
 })
+
+it('exports the same run metadata and diagnostics that were checkpointed', async (t) => {
+  browser(t)
+  const store = tab(t)
+  const created = await store.createThread()
+  const runMeta = {
+    mode: 'server',
+    aiProvider: 'openai-compatible',
+    aiModel: 'gpt-5',
+    apiProtocol: 'chat-completions',
+    searchProvider: 'exa',
+    tokenUsage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+  } satisfies ResearchThread['runMeta']
+  const diagnosticEvents = [
+    { type: 'turn_retry', turn: 1, code: 'validation', durationMs: 12 },
+  ] satisfies ResearchThread['diagnosticEvents']
+  const thread = { ...created, runMeta, diagnosticEvents }
+  store.publishThread(thread)
+  await store.checkpointThread(thread)
+  const persisted = await createIndexedDBThreadStorage().getThread(thread.id)
+  assert.deepEqual(persisted?.runMeta, runMeta)
+  const link = { href: '', download: '', click() {}, remove() {} }
+  Object.assign(document, { createElement: () => link, body: { appendChild() {} } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  store.exportThreadJson(thread.id)
+  const exported = JSON.parse(await resolveObjectURL(link.href)!.text())
+  assert.deepEqual(exported.runMeta, runMeta)
+  assert.deepEqual(exported.diagnosticEvents, diagnosticEvents)
+  t.mock.timers.tick(1000)
+})

@@ -35,6 +35,7 @@ import type {
   AssistantMessagePart,
   ReasoningProviderMetadata,
   ThreadMessage,
+  ThreadRunMeta,
 } from '~~/shared/types/agent-thread'
 import type { ConfigAi, OrchestratorExecutionMode } from '~~/shared/types/config'
 import { isAbortError, isTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
@@ -43,23 +44,27 @@ import {
   getLanguageModel,
   getMaxOutputTokens,
   getResponsesBase,
+  isSupportedAiProvider,
   resolveAiProtocol,
 } from '~~/shared/utils/ai-model'
-import { getAiModelSettings } from '~~/shared/utils/ai-model-settings'
+import { DEFAULT_AI_MODEL, getAiModelSettings } from '~~/shared/utils/ai-model-settings'
 import {
   agentApiLimits,
   reasoningMetadataBytes,
   reasoningProviderMetadataSchema,
+  searchProviderSchema,
 } from '~~/shared/utils/agent-api'
 import { classifyAiProviderError } from '~~/shared/utils/errors'
 import { createRuntimeId } from '~~/shared/utils/id'
 import { removeJsonMarkdown, structuredOutputError } from '~~/shared/utils/json'
+import { ReportRevisionValidationError } from '~~/shared/utils/report-revision'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
 
 export interface AgentTurnRequest extends AgentPromptContext {
   messages: ReadonlyArray<ThreadMessage>
   mode: OrchestratorExecutionMode
   signal?: AbortSignal
+  onRunMeta?: (meta: ThreadRunMeta) => void
 }
 
 export type AgentToolRequest = (
@@ -72,6 +77,95 @@ export type AgentToolRequest = (
 export interface AgentTransport {
   runTurn(req: AgentTurnRequest): AsyncGenerator<AgentTurnEvent>
   runTool(req: AgentToolRequest): AsyncGenerator<AgentToolProgressEvent>
+}
+
+const publicModelIds = new Set([
+  DEFAULT_AI_MODEL,
+  'gpt-4o',
+  'gpt-5',
+  'gpt-5.1',
+  'gpt-5.2',
+  'gpt-6-sol',
+  'gpt-6-astra',
+  'gpt-6.1-terra',
+  'gpt-6.1-sol',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+  'deepseek-chat',
+  'deepseek-reasoner',
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
+])
+
+export function publicAgentModelId(model: string | undefined) {
+  return model && publicModelIds.has(model) ? model : undefined
+}
+
+export function publicAgentRunMeta(
+  mode: 'server' | 'client',
+  config: ConfigAi,
+  searchProvider: ThreadRunMeta['searchProvider'],
+): ThreadRunMeta {
+  return {
+    mode,
+    aiProvider: isSupportedAiProvider(config.provider) ? config.provider : undefined,
+    aiModel: config.model !== config.apiKey ? publicAgentModelId(config.model) : undefined,
+    apiProtocol: resolveAiProtocol(config),
+    searchProvider: searchProviderSchema.safeParse(searchProvider).data,
+  }
+}
+
+export function mergeAgentTokenUsage(
+  previous: ThreadRunMeta['tokenUsage'],
+  usage: ThreadRunMeta['tokenUsage'],
+): ThreadRunMeta['tokenUsage'] {
+  const total: NonNullable<ThreadRunMeta['tokenUsage']> = {}
+  for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
+    const recorded = previous?.[key]
+    if (recorded !== undefined && Number.isSafeInteger(recorded) && recorded >= 0)
+      total[key] = recorded
+    const value = usage?.[key]
+    if (value !== undefined && Number.isSafeInteger(value) && value >= 0)
+      total[key] = Math.min(Number.MAX_SAFE_INTEGER, (total[key] ?? 0) + value)
+  }
+  return Object.keys(total).length ? total : undefined
+}
+
+export function reportRevisionWorkerError(error: unknown) {
+  if (!(error instanceof ReportRevisionValidationError)) return
+  const revisionIssues = error.failedBlocks.slice(0, 40).flatMap(({ blockId, issues }) =>
+    issues.slice(0, 3).map(({ reason, invalidCitationNumbers }) => ({
+      blockId,
+      reason,
+      invalidCitationNumbers: invalidCitationNumbers
+        .filter((number) => /^\d{1,20}$/.test(number))
+        .slice(0, 5),
+    })),
+  )
+  const first = revisionIssues[0]
+  const guidance = {
+    invalid_heading: 'Keep the block as a single heading at the original level.',
+    citation_range: 'Replace citation ranges with separate [n] references.',
+    missing_citation: 'Keep an individual [n] reference that supports the revised text.',
+    out_of_range_citation:
+      'Replace the invalid references with individual [n] citations from the learning pool.',
+  }
+  const message = first
+    ? `Block ${first.blockId}: ${first.reason}${
+        first.invalidCitationNumbers.length ? ` (${first.invalidCitationNumbers.join(', ')})` : ''
+      }. ${guidance[first.reason]}`
+    : 'The revision contains invalid headings or citations.'
+  return { type: 'worker_error' as const, message, revisionIssues }
+}
+
+async function* runPatchWithValidationFeedback(input: PatchReportWorkerInput, deps: WorkerDeps) {
+  try {
+    yield* runPatchReportWorker(input, deps)
+  } catch (error) {
+    const feedback = reportRevisionWorkerError(error)
+    if (!feedback) throw error
+    yield feedback
+  }
 }
 
 type ToolPart = Extract<AssistantMessagePart, { type: 'tool_call' }>
@@ -425,6 +519,7 @@ export async function* runAgentTurnLocal(
   aiConfig: ConfigAi,
   createModel: typeof getLanguageModel = getLanguageModel,
 ): AsyncGenerator<AgentTurnEvent> {
+  let tokenUsage: ThreadRunMeta['tokenUsage']
   try {
     throwIfAborted(req.signal)
     let mode = resolveOrchestratorMode(aiConfig, req.mode)
@@ -486,6 +581,7 @@ export async function* runAgentTurnLocal(
               throw part.error
             case 'finish':
               result.finishReason = part.finishReason === 'other' ? 'unknown' : part.finishReason
+              tokenUsage = mergeAgentTokenUsage(tokenUsage, part.totalUsage)
               break
             case 'finish-step': {
               const details = part.providerMetadata?.openrouter?.reasoning_details
@@ -564,6 +660,7 @@ export async function* runAgentTurnLocal(
             code: 'truncated',
             message: structuredOutputError(result),
             retryable: true,
+            ...(tokenUsage && { tokenUsage }),
           }
           return
         }
@@ -573,6 +670,7 @@ export async function* runAgentTurnLocal(
             code: 'upstream',
             message: 'The AI provider did not complete the turn.',
             retryable: false,
+            ...(tokenUsage && { tokenUsage }),
           }
           return
         }
@@ -597,6 +695,7 @@ export async function* runAgentTurnLocal(
               code: 'validation',
               message: structuredOutputError(result),
               retryable: true,
+              ...(tokenUsage && { tokenUsage }),
             }
             return
           }
@@ -624,6 +723,7 @@ export async function* runAgentTurnLocal(
             code: 'empty_turn',
             message: 'The model returned no reply or tool calls.',
             retryable: true,
+            ...(tokenUsage && { tokenUsage }),
           }
           return
         }
@@ -664,6 +764,7 @@ export async function* runAgentTurnLocal(
           )
           if (metadata.success) result.reasoningProviderMetadata = metadata.data
         }
+        if (tokenUsage) result.tokenUsage = tokenUsage
         yield { type: 'turn-complete', result }
         return
       } catch (error) {
@@ -687,7 +788,7 @@ export async function* runAgentTurnLocal(
       }
     }
   } catch (error) {
-    yield classifyTurnError(error, req.signal)
+    yield { ...classifyTurnError(error, req.signal), ...(tokenUsage && { tokenUsage }) }
   }
 }
 
@@ -696,12 +797,20 @@ export function createLocalAgentTransport(
   createModel?: typeof getLanguageModel,
 ): AgentTransport {
   return {
-    runTurn: (req) =>
-      runAgentTurnLocal(
+    runTurn: (req) => {
+      req.onRunMeta?.(
+        publicAgentRunMeta(
+          'client',
+          dependencies.aiConfig,
+          dependencies.webSearchFunction?.provider,
+        ),
+      )
+      return runAgentTurnLocal(
         { ...req, signal: req.signal ?? dependencies.signal },
         dependencies.aiConfig,
         createModel,
-      ),
+      )
+    },
     runTool(req) {
       const deps = { ...dependencies, signal: req.signal ?? dependencies.signal }
       switch (req.toolName) {
@@ -712,7 +821,7 @@ export function createLocalAgentTransport(
         case 'write_report':
           return runWriteReportWorker(req.input, deps)
         case 'patch_report':
-          return runPatchReportWorker(req.input, deps)
+          return runPatchWithValidationFeedback(req.input, deps)
       }
     },
   }

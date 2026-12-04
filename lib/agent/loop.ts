@@ -1,4 +1,5 @@
 import pLimit from 'p-limit'
+import type { AutoReadPool } from '~~/lib/agent/workers'
 import { buildAgentBlackboardContext, type ActiveReportSummary } from '~~/lib/agent/prompts'
 import {
   askUserInputSchema,
@@ -9,13 +10,20 @@ import {
   writeReportInputSchema,
   type ToolAvailability,
 } from '~~/lib/agent/tools'
-import type { AgentToolRequest, AgentTransport } from '~~/lib/agent/transport'
+import {
+  mergeAgentTokenUsage,
+  publicAgentModelId,
+  reportRevisionWorkerError,
+  type AgentToolRequest,
+  type AgentTransport,
+} from '~~/lib/agent/transport'
 import { sourceReadLimits } from '~~/lib/core/read-source'
 import {
   hydrateResearchBlackboard,
   isExcludedSource,
   type PlannedBlackboardTask,
   type PlannedReadTask,
+  type ReadTaskSkip,
 } from '~~/lib/core/research-blackboard'
 import { resolveConversationLanguage } from '~~/lib/prompt'
 import {
@@ -30,14 +38,21 @@ import {
   type ResearchGraphNode,
   type ResearchThread,
   type ToolOutputSummary,
+  type ThreadRunMeta,
   type UserMessageKind,
   type WorkerNodeOutcome,
 } from '~~/shared/types/agent-thread'
 import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import type { ExtractionReasoningPass } from '~~/shared/types/research-session'
 import { isAbortError, isTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
-import { agentApiLimits, searchLanguageSchema } from '~~/shared/utils/agent-api'
+import { isSupportedAiProvider } from '~~/shared/utils/ai-model'
+import {
+  agentApiLimits,
+  searchLanguageSchema,
+  searchProviderSchema,
+} from '~~/shared/utils/agent-api'
 import { createRuntimeId } from '~~/shared/utils/id'
+import { listReportHeadings } from '~~/shared/utils/report-revision'
 import { normalizeReadableUrl } from '~~/shared/utils/source-url'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
 
@@ -58,6 +73,7 @@ export interface AgentLoopOptions {
   maxTurnsPerRun?: number
   canReadSources: boolean
   searchProvider?: ConfigWebSearchProvider
+  mode?: ThreadRunMeta['mode']
   contextSize?: number
   maxOutputTokens?: number
 }
@@ -86,6 +102,40 @@ type EvidenceTask = {
   task: PlannedReadTask | (PlannedBlackboardTask & { action: 'search' })
   node: ResearchGraphNode
 }
+type SkippedRead = { url: string; reason: ReadTaskSkip['reason'] | 'unavailable' }
+
+/** Reservations are synchronous and survive worker completion for the lifetime of the batch. */
+function createEvidenceReadPool(
+  remainingReads: number,
+  attemptedUrls: readonly string[],
+  explicitUrls: readonly string[],
+) {
+  const inFlightReadUrls = new Set(explicitUrls)
+  remainingReads = Math.max(0, remainingReads - inFlightReadUrls.size)
+  const attempted = new Set(attemptedUrls.map(normalizeReadableUrl))
+  const assigned = new Map<string, string[]>()
+  function forNode(nodeId: string): AutoReadPool {
+    return {
+      remainingReads: () => remainingReads,
+      reserve(candidates) {
+        const previous = assigned.get(nodeId) ?? []
+        const granted: string[] = []
+        for (const candidate of candidates) {
+          if (remainingReads <= 0 || previous.length + granted.length >= sourceReadLimits.perNode)
+            break
+          const url = normalizeReadableUrl(candidate)
+          if (!url || attempted.has(url) || inFlightReadUrls.has(url)) continue
+          inFlightReadUrls.add(url)
+          granted.push(url)
+          remainingReads--
+        }
+        if (granted.length) assigned.set(nodeId, [...previous, ...granted])
+        return granted
+      },
+    }
+  }
+  return { forNode, reservedFor: (nodeId: string) => assigned.get(nodeId) ?? [] }
+}
 
 class SteeringInterruptError extends Error {
   override name = 'SteeringInterruptError'
@@ -102,6 +152,27 @@ const STREAM_PUBLISH_INTERVAL_MS = 16
 const UNSEGMENTED_SCRIPT =
   /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Thai}|\p{Script=Lao}|\p{Script=Khmer}|\p{Script=Myanmar}/u
 let reasoningSegmenter: Intl.Segmenter | undefined
+
+function includesReportIntro(markdown: string, instruction: string, targets?: readonly string[]) {
+  const normalizeHeading = (heading: string) =>
+    heading
+      .trim()
+      .replace(/^#+\s*/, '')
+      .toLowerCase()
+  const headings = listReportHeadings(markdown, 1).map(normalizeHeading)
+  const editOpening =
+    /(?<!\b(?:do not |don't |never ))\b(?:update|revise|rewrite|edit|replace|shorten|expand|change)\s+(?:the\s+)?(?:(?:report|document)(?:'s)?\s+)?(?:intro(?:duction)?|opening paragraph|whole report|entire report)\b/iu
+  const changeWholeReport =
+    /\b(?:update|revise|replace|change|remove|add)\b[^.!?;\n]{0,100}\b(?:throughout|across)\s+(?:the\s+)?(?:entire\s+)?(?:report|document)\b/iu
+  const editChineseReport =
+    /(?<!不要|无需|不必|别|不)(?:调整|更新|修改|重写|改写|补充)(?:报告的?)?(?:导语|引言|开头段落|全文(?:的|中)?(?:比较对象|对比范围)?)|(?:在|将)全文(?:中|的)?(?:统一|替换|调整|改为)/u
+  return (
+    (targets?.some((target) => headings.includes(normalizeHeading(target))) ?? false) ||
+    editOpening.test(instruction) ||
+    changeWholeReport.test(instruction) ||
+    editChineseReport.test(instruction)
+  )
+}
 
 /** Detach changed JSON values from the working state, preserving unchanged snapshot branches. */
 function shareSnapshot<T>(value: T, previous?: T): T
@@ -210,7 +281,7 @@ export function createAgentLoop(
     searchLanguageSchema.safeParse(thread.settings.searchLanguage).data ??
     searchLanguageSchema.safeParse(options.searchLanguage).data
   let blackboard = hydrateResearchBlackboard(thread.blackboard)
-  const limit = pLimit(Math.max(1, Math.floor(options.toolConcurrency ?? 2)))
+  const limit = pLimit(Math.max(1, Math.floor(options.toolConcurrency ?? 3)))
   const maxTurns = Math.max(0, Math.floor(options.maxTurnsPerRun ?? 24))
   const skippingReasoningWord = new WeakSet<ExtractionReasoningPass>()
   let checkpointTail = Promise.resolve()
@@ -224,6 +295,13 @@ export function createAgentLoop(
   const streamingNodes = new Set<ResearchGraphNode>()
   let workerStateChanged = false
   const activeReport = () => thread.reports.find(({ id }) => id === thread.activeReportId)
+  const skippedReads = new WeakMap<ToolPart, SkippedRead[]>()
+
+  function recordUsage(usage: ThreadRunMeta['tokenUsage']) {
+    if (!usage) return
+    const tokenUsage = mergeAgentTokenUsage(thread.runMeta?.tokenUsage, usage)
+    if (tokenUsage) thread.runMeta = { ...thread.runMeta, tokenUsage }
+  }
 
   function capture(streamOnly = false) {
     clearTimeout(streamPublishTimer)
@@ -364,6 +442,7 @@ export function createAgentLoop(
     available: ToolAvailability,
     language: string,
     retry: boolean,
+    turn: number,
   ) {
     const report = activeReport()
     const activeReportSummary: ActiveReportSummary | undefined = report && {
@@ -408,6 +487,23 @@ export function createAgentLoop(
             ? 'json'
             : (thread.settings.orchestratorMode ?? 'auto'),
         signal,
+        onRunMeta(meta) {
+          thread.runMeta = {
+            mode: meta.mode === 'server' || meta.mode === 'client' ? meta.mode : options.mode,
+            aiProvider:
+              meta.aiProvider && isSupportedAiProvider(meta.aiProvider)
+                ? meta.aiProvider
+                : undefined,
+            aiModel: publicAgentModelId(meta.aiModel),
+            apiProtocol:
+              meta.apiProtocol === 'responses' || meta.apiProtocol === 'chat-completions'
+                ? meta.apiProtocol
+                : undefined,
+            searchProvider: searchProviderSchema.safeParse(meta.searchProvider).data,
+            transportFallbackReason: thread.runMeta?.transportFallbackReason,
+            tokenUsage: thread.runMeta?.tokenUsage,
+          }
+        },
       })) {
         throwIfAborted(signal)
         if (event.type === 'reasoning-delta') {
@@ -440,15 +536,25 @@ export function createAgentLoop(
         } else if (event.type === 'mode-fallback') {
           flushStream()
           thread.resolvedTransportMode = 'json'
+          const reason = 'native_tools_unsupported'
+          thread.runMeta = { ...thread.runMeta, transportFallbackReason: reason }
+          ;(thread.diagnosticEvents ??= []).push({
+            type: 'transport_fallback',
+            turn,
+            reason,
+            occurredAt: now(),
+          })
           if (reasoning) assistant.parts.splice(assistant.parts.indexOf(reasoning), 1)
           reasoning = undefined
           callbacks.onModeFallback?.('json', event.reason)
           await checkpoint()
         } else if (event.type === 'turn-complete') {
           result = event.result
+          recordUsage(result.tokenUsage)
           break
         } else if (event.type === 'error') {
           failure = event
+          recordUsage(event.tokenUsage)
           break
         }
         publish()
@@ -503,7 +609,11 @@ export function createAgentLoop(
     return { assistant } as const
   }
 
-  function planEvidence(parts: ToolPart[], available: ToolAvailability): EvidenceTask[] {
+  function planEvidence(
+    parts: ToolPart[],
+    available: ToolAvailability,
+    forceFinalize: boolean,
+  ): EvidenceTask[] {
     const tasks: EvidenceTask[] = []
     function queue(part: ToolPart, task: EvidenceTask['task']) {
       const node: ResearchGraphNode = {
@@ -530,7 +640,8 @@ export function createAgentLoop(
       ;(part.linkedNodeIds ??= []).push(node.id)
       tasks.push({ part, task, node })
     }
-    if (available.canRead) {
+    const readEnabled = options.canReadSources && !forceFinalize
+    if (readEnabled) {
       blackboard.recordDiscoveredSources(
         blackboard.anchorNodeId,
         userUrls(thread).map((url) => ({ url })),
@@ -542,20 +653,31 @@ export function createAgentLoop(
         setToolResult(part, 'error', 'Invalid read_sources arguments.')
         continue
       }
-      const [task] = available.canRead
-        ? blackboard.planReadTasks([data], {
-            maxCount: 1,
-            remainingReads: blackboard.remainingReads(),
-            independentReadBudget: true,
-          })
-        : []
+      const {
+        tasks: [task],
+        skipped,
+      } = blackboard.planReadTasksDetailed([data], {
+        maxCount: 1,
+        remainingReads: readEnabled ? blackboard.remainingReads() : 0,
+        independentReadBudget: true,
+      })
+      const skippedTargets: SkippedRead[] = skipped.map((target) =>
+        !readEnabled && target.reason === 'over_budget'
+          ? { ...target, reason: 'unavailable' }
+          : target,
+      )
+      skippedReads.set(part, skippedTargets)
       if (task) queue(part, task)
-      else
+      else {
+        part.durationMs = 0
         setToolResult(
           part,
-          blackboard.remainingReads() ? 'ok' : 'budget_exhausted',
+          skippedTargets.some(({ reason }) => reason === 'over_budget') ? 'budget_exhausted' : 'ok',
           'Skipped duplicate, unavailable or over-budget read targets.',
+          {},
+          { skipped: skippedTargets },
         )
+      }
     }
     for (const part of parts.filter(({ toolName }) => toolName === 'research_search')) {
       const { success, data } = researchSearchInputSchema.safeParse(part.input)
@@ -669,24 +791,30 @@ export function createAgentLoop(
     } else publish()
   }
 
-  async function runEvidenceBatch(
+  async function runEvidenceJobs(
     jobs: EvidenceTask[],
     parts: ToolPart[],
     language: string,
     signal: AbortSignal,
   ) {
     const start = blackboard.serialize()
-    const reservedUrls = jobs.flatMap(({ task }) => (task.action === 'read' ? task.urls : []))
-    const searchJobs = jobs.filter(({ task }) => task.action === 'search')
-    const autoReadLimit = searchJobs.length === 1 ? sourceReadLimits.perNode : 1
-    let unreservedReads = options.canReadSources
-      ? Math.max(0, blackboard.remainingReads() - reservedUrls.length)
-      : 0
-    const autoReadQuota = new Map<EvidenceTask, number>()
-    for (const job of searchJobs) {
-      const quota = Math.min(autoReadLimit, unreservedReads)
-      autoReadQuota.set(job, quota)
-      unreservedReads -= quota
+    const remainingReads = options.canReadSources ? blackboard.remainingReads() : 0
+    const explicitUrls = jobs.flatMap(({ task }) => (task.action === 'read' ? task.urls : []))
+    const http = options.mode === 'server'
+    const pool = http
+      ? undefined
+      : createEvidenceReadPool(remainingReads, start.attemptedReadUrls, explicitUrls)
+    const httpQuotas = new Map<EvidenceTask, number>()
+    if (http) {
+      // Single-tool HTTP workers cannot share reservations. Assign disjoint budget slices up front.
+      const searches = jobs.filter(({ task }) => task.action === 'search')
+      const perSearch = searches.length === 1 ? sourceReadLimits.perNode : 1
+      let unreserved = Math.max(0, remainingReads - explicitUrls.length)
+      for (const job of searches) {
+        const quota = Math.min(perSearch, unreserved)
+        httpQuotas.set(job, quota)
+        unreserved -= quota
+      }
     }
     const sharedInput = {
       rootQuery: blackboard.rootQuery,
@@ -697,15 +825,71 @@ export function createAgentLoop(
     }
     const outcomes = new Map<EvidenceTask, WorkerNodeOutcome>()
     const announcedReads = new Map<EvidenceTask, string[]>()
-    const startedJobs = new Set<EvidenceTask>()
     const lastEvidenceFinish = new Map<ToolPart, number>()
     const remainingByPart = new Map<ToolPart, number>()
     for (const { part } of jobs) remainingByPart.set(part, (remainingByPart.get(part) ?? 0) + 1)
     const aborted = new Set<EvidenceTask>()
     const activeNodeIds = new Set<string>()
+    function startJob(job: EvidenceTask) {
+      const { part, node } = job
+      workerStateChanged = true
+      node.startedAtMs = Date.now()
+      part.startedAtMs ??= node.startedAtMs
+      part.status = 'running'
+      activeNodeIds.add(node.id)
+      part.progress = {
+        ...part.progress,
+        stage: 'queued',
+        activeNodeIds: part.linkedNodeIds?.filter((id) => activeNodeIds.has(id)),
+        totalCount: part.linkedNodeIds?.length,
+      }
+      publish()
+    }
+    function stampCompletion(node: ResearchGraphNode) {
+      if (node.completedAtMs !== undefined || node.startedAtMs === undefined) return
+      node.completedAtMs = Math.max(node.startedAtMs, Date.now())
+      node.durationMs = node.completedAtMs - node.startedAtMs
+      node.updatedAt = new Date(node.completedAtMs).toISOString()
+    }
+    function settleJob(job: EvidenceTask) {
+      workerStateChanged = true
+      const { part, node } = job
+      stampCompletion(node)
+      if (node.completedAtMs !== undefined) {
+        lastEvidenceFinish.set(
+          part,
+          Math.max(lastEvidenceFinish.get(part) ?? node.completedAtMs, node.completedAtMs),
+        )
+      }
+      activeNodeIds.delete(node.id)
+      if (part.progress)
+        part.progress.activeNodeIds = part.linkedNodeIds?.filter((id) => activeNodeIds.has(id))
+      const remaining = remainingByPart.get(part)! - 1
+      remainingByPart.set(part, remaining)
+      const finishedAtMs = lastEvidenceFinish.get(part)
+      if (!remaining && part.startedAtMs !== undefined && finishedAtMs !== undefined)
+        part.durationMs = Math.max(0, finishedAtMs - part.startedAtMs)
+      if (!signal.aborted) publish()
+    }
+    function receiveProgress(job: EvidenceTask, event: AgentToolProgressEvent) {
+      if (event.type === 'worker_complete' && event.nodeId === job.node.id) {
+        flushStream()
+        if (outcomes.has(job)) return
+        outcomes.set(job, event.outcome)
+        recordUsage(event.outcome.tokenUsage)
+        job.node.timings = event.outcome.timings
+        stampCompletion(job.node)
+        if (signal.aborted) aborted.add(job)
+        callbacks.onToolEvent?.(job.part.callId, event)
+      } else if (!signal.aborted) {
+        if (event.type === 'reading_source')
+          announcedReads.set(job, [...(announcedReads.get(job) ?? []), ...event.urls])
+        applyWorkerProgress(job, event)
+      }
+    }
     function makeRequest(job: EvidenceTask): AgentToolRequest {
       const { task } = job
-      const { action, nodeId, parentNodeId, ...plan } = task
+      const { nodeId, parentNodeId } = task
       const input = { ...sharedInput, nodeId, parentNodeId }
       if (task.action === 'read') {
         return {
@@ -714,64 +898,37 @@ export function createAgentLoop(
           signal,
         }
       }
+      const { action: _action, nodeId: _node, parentNodeId: _parent, ...plan } = task
+      const autoReadPool = pool?.forNode(nodeId)
       return {
         toolName: 'research_search',
         input: {
           ...input,
           plan,
           searchLanguage,
-          remainingReads: autoReadQuota.get(job) ?? 0,
-          attemptedReadUrls: [...start.attemptedReadUrls, ...reservedUrls],
+          remainingReads: autoReadPool
+            ? Math.min(sourceReadLimits.perNode, autoReadPool.remainingReads())
+            : (httpQuotas.get(job) ?? 0),
+          ...(autoReadPool
+            ? { autoReadPool }
+            : { attemptedReadUrls: [...start.attemptedReadUrls, ...explicitUrls] }),
         },
         signal,
       }
     }
-    const settle = await Promise.allSettled(
+    const settled = await Promise.allSettled(
       jobs.map((job) =>
         limit(async () => {
-          const { part, task, node } = job
           try {
             throwIfAborted(signal)
-            workerStateChanged = true
-            part.startedAtMs ??= Date.now()
-            part.status = 'running'
-            activeNodeIds.add(node.id)
-            part.progress = {
-              stage: 'queued',
-              activeNodeIds: part.linkedNodeIds?.filter((id) => activeNodeIds.has(id)),
-              totalCount: part.linkedNodeIds?.length,
-            }
-            const request = makeRequest(job)
-            startedJobs.add(job)
-            for await (const event of transport.runTool(request)) {
-              if (event.type === 'worker_complete' && event.nodeId === task.nodeId) {
-                flushStream()
-                outcomes.set(job, event.outcome)
-                if (signal.aborted) aborted.add(job)
-                callbacks.onToolEvent?.(part.callId, event)
-              } else if (!signal.aborted) {
-                if (event.type === 'reading_source') announcedReads.set(job, event.urls)
-                applyWorkerProgress(job, event)
-              }
-            }
+            startJob(job)
+            for await (const event of transport.runTool(makeRequest(job)))
+              receiveProgress(job, event)
           } catch (error) {
             if (signal.aborted || isAbortError(error)) aborted.add(job)
-            else node.error = getStreamErrorMessage({ error })
+            else job.node.error = getStreamErrorMessage({ error })
           } finally {
-            workerStateChanged = true
-            if (startedJobs.has(job)) lastEvidenceFinish.set(part, Date.now())
-            activeNodeIds.delete(node.id)
-            if (part.progress)
-              part.progress.activeNodeIds = part.linkedNodeIds?.filter((id) =>
-                activeNodeIds.has(id),
-              )
-            const remaining = remainingByPart.get(part)! - 1
-            remainingByPart.set(part, remaining)
-            const finishedAtMs = lastEvidenceFinish.get(part)
-            if (!remaining && part.startedAtMs !== undefined && finishedAtMs !== undefined) {
-              part.durationMs = Math.max(0, finishedAtMs - part.startedAtMs)
-              if (!signal.aborted) publish()
-            }
+            settleJob(job)
           }
         }),
       ),
@@ -784,23 +941,26 @@ export function createAgentLoop(
       for (const job of commitOrder) {
         const { part, node, task } = job
         const outcome = outcomes.get(job)
-        // Charge same-URL requests independently while keeping a unique URL history.
-        // If the connection drops before the final outcome, the dispatched quota may already
-        // have been consumed. Keep that quota charged rather than spending it again later.
-        const reservedReads = task.action === 'read' ? task.urls.length : autoReadQuota.get(job)
+        // If a started request drops before reporting its outcome, its reserved reads may have run.
+        const reservedReads =
+          task.action === 'read'
+            ? task.urls.length
+            : (httpQuotas.get(job) ?? pool?.reservedFor(node.id).length)
         blackboard.recordReadAttempts(outcome?.readUrlsAttempted ?? announcedReads.get(job) ?? [], {
           countRepeatedAttempts: true,
-          minimumAttempts: !outcome && startedJobs.has(job) ? reservedReads : undefined,
+          minimumAttempts: !outcome && node.startedAtMs !== undefined ? reservedReads : undefined,
         })
         if (outcome) {
           blackboard.recordDiscoveredSources(node.id, outcome.discoveredSources)
+          if (outcome.discoveredLinks?.length)
+            blackboard.recordDiscoveredLinks(node.id, outcome.discoveredLinks)
           blackboard.mergeExtractedSourceHashes(outcome.extractedSourceHashes)
           node.discoveredSources = outcome.discoveredSources
           node.searchAssessment = outcome.assessment
           node.searchLimitations = outcome.limitations
           node.searchPlan = outcome.plan ?? node.searchPlan
           node.searchFailureReason = outcome.searchFailureReason
-          node.error = outcome.error
+          node.error = outcome.error ?? node.error
         }
         delete node.workerVerifiedCount
         const wasAborted = aborted.has(job) || (signal.aborted && !outcome)
@@ -811,7 +971,8 @@ export function createAgentLoop(
           for (const attempt of outcome?.attemptedSearches ?? [])
             blackboard.recordAttemptedSearch(attempt)
           const previousCount = blackboard.getLearnings().length
-          const status = outcome?.status ?? 'error'
+          const status =
+            !outcome?.learnings.length && node.error ? 'error' : (outcome?.status ?? 'error')
           node.error ??= !outcome ? 'No completed worker outcome was received.' : undefined
           const learnings = blackboard.recordTaskOutcome({
             ...outcome,
@@ -827,7 +988,7 @@ export function createAgentLoop(
           node.verifiedCount = node.learningIndices.length
           node.status = status === 'verified' ? 'completed' : status
         }
-        node.updatedAt = now()
+        if (node.completedAtMs === undefined) node.updatedAt = now()
         if (part.progress) part.progress.completedCount = (part.progress.completedCount ?? 0) + 1
         pendingJobs.delete(job)
       }
@@ -869,6 +1030,7 @@ export function createAgentLoop(
         counts,
         {
           ...(interrupted && { preservedLearningCount: counts.verifiedLearningCount }),
+          ...(part.toolName === 'read_sources' && { skipped: skippedReads.get(part) ?? [] }),
           nodes: related.map(({ node }) => ({
             id: node.id,
             status: node.status,
@@ -879,7 +1041,7 @@ export function createAgentLoop(
       )
     }
     // The per-job catch handles transport errors; keep unexpected task failures visible as well.
-    const rejected = settle.find((result) => result.status === 'rejected')
+    const rejected = settled.find((result) => result.status === 'rejected')
     if (rejected?.status === 'rejected') throw rejected.reason
     await checkpoint()
   }
@@ -904,15 +1066,21 @@ export function createAgentLoop(
       )
       return
     }
+    const patchInput = patch ? patchReportInputSchema.parse(parsed.data) : undefined
     const request: AgentToolRequest =
-      patch && current
+      patchInput && current
         ? {
             toolName: 'patch_report',
             input: {
               ...base,
-              ...patchReportInputSchema.parse(parsed.data),
+              ...patchInput,
               currentReport: current.markdown,
               currentCitationCount: current.citationCount,
+              includeDocumentIntro: includesReportIntro(
+                current.markdown,
+                patchInput.instruction,
+                patchInput.targetHeadings,
+              ),
             },
             signal,
           }
@@ -923,12 +1091,19 @@ export function createAgentLoop(
     publish()
     let outcome: ReportOutcome | undefined
     let failure: string | undefined
+    let revisionIssues: Extract<AgentToolProgressEvent, { type: 'worker_error' }>['revisionIssues']
     try {
       for await (const event of transport.runTool(request)) {
         throwIfAborted(signal)
         callbacks.onToolEvent?.(part.callId, event)
-        if (event.type === 'report_complete') outcome = event.outcome
-        if (event.type === 'worker_error') failure = event.message
+        if (event.type === 'report_complete' && !outcome) {
+          outcome = event.outcome
+          recordUsage(outcome.tokenUsage)
+        }
+        if (event.type === 'worker_error') {
+          failure = event.message
+          revisionIssues = event.revisionIssues
+        }
       }
       throwIfAborted(signal)
     } catch (error) {
@@ -936,24 +1111,35 @@ export function createAgentLoop(
         setToolResult(part, 'interrupted', 'Report generation was interrupted.')
         throw error
       }
-      failure = getStreamErrorMessage({ error })
+      const feedback = reportRevisionWorkerError(error)
+      failure = feedback?.message ?? getStreamErrorMessage({ error })
+      revisionIssues = feedback?.revisionIssues
     }
     if (failure || !outcome || outcome.kind !== part.toolName) {
-      setToolResult(part, 'error', failure ?? 'No complete report was received.')
+      setToolResult(
+        part,
+        'error',
+        failure ?? 'No complete report was received.',
+        {},
+        revisionIssues ? { revisionIssues } : {},
+      )
       return
     }
-    const { kind, ...report } = outcome
+    const { kind, tokenUsage: _, ...report } = outcome
     const version = {
       ...report,
       id: createRuntimeId(),
       version: (thread.reports.at(-1)?.version ?? 0) + 1,
-      title: kind === 'write_report' ? outcome.title : current!.title,
+      title:
+        kind === 'write_report'
+          ? outcome.title
+          : (listReportHeadings(report.markdown, 1)[0]?.slice(0, 200) ?? current!.title),
+      citedCount: report.citedCount ?? new Set(report.citedIndices).size,
+      learningPoolCount: report.learningPoolCount ?? learnings.length,
       parentVersionId: current?.id,
       sourceToolCallId: part.callId,
       createdAt: now(),
-      ...(kind === 'patch_report' && {
-        patchSummary: patchReportInputSchema.parse(part.input).instruction,
-      }),
+      ...(patchInput && { patchSummary: patchInput.instruction }),
     }
     thread.reports.push(version)
     thread.activeReportId = version.id
@@ -967,9 +1153,7 @@ export function createAgentLoop(
       },
       {
         headings: version.headings,
-        ...(kind === 'write_report' && {
-          message: `Report v${version.version} is ready. Reply with the final summary when the requested work is done. The system finalizes the plan automatically; no update_plan call is needed.`,
-        }),
+        message: `Report v${version.version} is ready. When the requested work is done, summarize the core conclusion and material risks briefly; do not repeat the report or its GenUI cards. The system finalizes the plan automatically; no update_plan call is needed.`,
       },
     )
     await checkpoint()
@@ -1001,10 +1185,10 @@ export function createAgentLoop(
           setToolResult(part, 'error', getStreamErrorMessage({ error }))
         }
       }
-      const jobs = planEvidence(parts, available)
+      const jobs = planEvidence(parts, available, forceFinalize)
       if (jobs.length) {
         publish()
-        await runEvidenceBatch(jobs, parts, language, signal)
+        await runEvidenceJobs(jobs, parts, language, signal)
       }
       throwIfAborted(signal)
       const reports = parts.filter(
@@ -1070,16 +1254,6 @@ export function createAgentLoop(
       return step
     })
     thread.currentPlan = { ...plan, steps, updatedAt: now() }
-
-    for (let index = thread.messages.length - 1; index >= 0; index--) {
-      const message = thread.messages[index]
-      if (message?.role !== 'assistant') continue
-      const planPart = message.parts.findLast((part) => part.type === 'plan')
-      if (planPart) {
-        planPart.steps = steps
-        break
-      }
-    }
   }
 
   async function runLoop() {
@@ -1103,7 +1277,7 @@ export function createAgentLoop(
           )
           const available = availability(forceFinalize)
           const leadStartedAt = performance.now()
-          let lead = await leadTurn(signal, available, responseLanguage, false)
+          let lead = await leadTurn(signal, available, responseLanguage, false, turns + 1)
           if (
             lead.failure?.retryable &&
             (lead.failure.code === 'validation' ||
@@ -1116,9 +1290,10 @@ export function createAgentLoop(
               durationMs: Math.round(performance.now() - leadStartedAt),
               occurredAt: now(),
             }
+            ;(thread.diagnosticEvents ??= []).push({ type: 'turn_retry', ...thread.lastRetry })
             await checkpoint()
             throwIfAborted(signal)
-            lead = await leadTurn(signal, available, responseLanguage, true)
+            lead = await leadTurn(signal, available, responseLanguage, true, turns + 1)
           }
           if (lead.failure) {
             setFailure(lead.failure.message, lead.failure.code, lead.failure.retryable)
@@ -1195,6 +1370,12 @@ export function createAgentLoop(
     stopRequested = false
     thread.status = 'running'
     delete thread.lastError
+    if (options.mode)
+      thread.runMeta = {
+        ...thread.runMeta,
+        mode: options.mode,
+        searchProvider: searchProviderSchema.safeParse(options.searchProvider).data,
+      }
     const run = Promise.resolve().then(runLoop)
     activeRun = run.finally(() => {
       activeRun = undefined

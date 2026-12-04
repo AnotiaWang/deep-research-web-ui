@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import { buildCoreMessagesFromThread } from '~~/lib/agent/transport'
+import type { ResearchThread } from '~~/shared/types/agent-thread'
 import type { ResearchLearning } from '~~/shared/types/research-session'
 import type { ResearchHistoryItem } from '~/types/history'
 import {
@@ -117,6 +118,67 @@ it('retains V1 clarification, citation positions, graph-only evidence, metadata 
     withRetry.lastRetry,
   )
   assert.throws(() => parseThreadImport({ ...exported, blackboard: {} }), /Invalid thread export/)
+})
+
+it('preserves optional run diagnostics, node timings and report counts in V2 round-trips', async () => {
+  const exported = JSON.stringify(migrateHistoryItemToThread(legacy))
+  const oldThread = parseThreadImport(JSON.parse(exported))
+  assert.equal(oldThread.runMeta, undefined)
+  assert.equal(oldThread.diagnosticEvents, undefined)
+  assert.equal(oldThread.graph.nodes[0]?.startedAtMs, undefined)
+  assert.equal(oldThread.reports[0]?.citedCount, undefined)
+
+  const thread: ResearchThread = {
+    ...oldThread,
+    status: 'running',
+    runMeta: {
+      mode: 'server',
+      aiProvider: 'deepseek',
+      aiModel: 'deepseek-reasoner',
+      apiProtocol: 'chat-completions',
+      searchProvider: 'tavily',
+      transportFallbackReason: 'native_tools_unsupported',
+      tokenUsage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+    },
+    diagnosticEvents: [
+      { type: 'turn_retry', turn: 1, code: 'truncated', durationMs: 21, occurredAt: secondDate },
+      { type: 'transport_fallback', reason: 'native_tools_unsupported' },
+    ],
+    graph: {
+      ...oldThread.graph,
+      nodes: oldThread.graph.nodes.map((node) => ({
+        ...node,
+        status: 'searching',
+        startedAtMs: Date.parse(firstDate),
+        completedAtMs: Date.parse(firstDate) + 40,
+        durationMs: 40,
+        timings: { searchMs: 20, readMs: 10, extractMs: 5 },
+      })),
+    },
+    reports: oldThread.reports.map((report) => ({
+      ...report,
+      citedCount: report.citedIndices.length,
+      learningPoolCount: oldThread.blackboard.learnings.length,
+    })),
+  }
+  const imported = parseThreadImport(JSON.parse(JSON.stringify(thread)))
+  assert.deepEqual(imported, thread)
+  const normalized = normalizeInterruptedThread(imported, secondDate)
+  assert.equal(normalized.status, 'interrupted')
+  assert.deepEqual(normalized.runMeta, thread.runMeta)
+  assert.deepEqual(normalized.diagnosticEvents, thread.diagnosticEvents)
+  assert.deepEqual(normalized.reports, thread.reports)
+  assert.deepEqual(
+    normalized.graph.nodes,
+    thread.graph.nodes.map((node) => ({
+      ...node,
+      status: 'interrupted',
+      updatedAt: secondDate,
+    })),
+  )
+  const storage = createMemoryThreadStorage()
+  await storage.putThread(normalized)
+  assert.deepEqual(await storage.getThread(normalized.id), normalized)
 })
 
 it('merges V1 sources, keeps existing V2 threads and is idempotent after committing its marker', async () => {

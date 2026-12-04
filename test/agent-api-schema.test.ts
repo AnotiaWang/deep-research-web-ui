@@ -96,6 +96,7 @@ const patch = {
     currentCitationCount: 1,
     instruction: 'Update the evidence.',
     targetCitations: [1],
+    includeDocumentIntro: false,
   },
 } satisfies AgentToolRequest
 

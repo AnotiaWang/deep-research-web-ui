@@ -132,12 +132,12 @@ const definitions = {
   research_search: {
     capability: 'canSearch',
     description:
-      'Run 1 to 4 targeted search tasks for distinct evidence gaps. Use 1 focused query for simple lookups; batch multiple angles only for multi-faceted research.',
+      'Run 1 to 4 targeted searches, one evidence gap per query. Aim for 4–8 English words or a short phrase; keep exact titles and identifiers intact. For sourcePreference=primary, includeDomains may target a known authoritative host (github.com for repositories, arxiv.org for preprints, or a verified official site), within the user’s scope.',
   },
   read_sources: {
     capability: 'canRead',
     description:
-      'Read one or two discovered or user-provided URLs to verify a specific research goal.',
+      'Read one or two discovered or user-provided URLs to verify a specific research goal. Discovered URLs include registered links from the body of an already-read page.',
   },
   write_report: {
     capability: 'canWriteReport',
@@ -145,7 +145,8 @@ const definitions = {
   },
   patch_report: {
     capability: 'canPatchReport',
-    description: 'Revise selected sections or citations in the active report.',
+    description:
+      'Revise selected sections or citations in the active report. Use targetHeadings to cover all affected sections, including the title and lead when adding or removing a comparison subject or changing the overall conclusion. Matching headings can be revised along with their text.',
   },
 } as const satisfies Record<
   AgentToolName,
@@ -189,7 +190,9 @@ const jsonTurnUiSpecSchema = z.object({
 
 export function buildAgentJsonTurnSchema(availability: ToolAvailability) {
   const variants = enabledToolNames(availability).map((name) =>
-    z.object({ toolName: z.literal(name), args: agentToolInputSchemas[name] }),
+    z
+      .object({ toolName: z.literal(name), args: agentToolInputSchemas[name] })
+      .describe(definitions[name].description),
   )
   const [first, ...rest] = variants
   const entries = first ? z.discriminatedUnion('toolName', [first, ...rest]) : z.never()

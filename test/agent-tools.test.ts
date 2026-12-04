@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
+import { z } from 'zod'
 import {
   agentToolInputSchemas,
   buildAgentJsonTurnSchema,
@@ -9,6 +10,7 @@ import {
   type ToolAvailability,
 } from '~~/lib/agent/tools'
 import { findReportBlocksForPatch, listReportHeadings } from '~~/shared/utils/report-revision'
+import { searchPlanningRules, searchQueryGuidance } from '~~/shared/utils/search-plan'
 
 const enabled: ToolAvailability = {
   canSearch: true,
@@ -87,6 +89,44 @@ it('uses the same capability cuts for native tools and JSON fallback', () => {
   assert.equal(schema.safeParse({ reply: '   ' }).success, false)
 })
 
+it('shares search and patch guidance across tool modes without adding input restrictions', () => {
+  const tools = buildAvailableTools(enabled)
+  const fallback = buildAgentJsonTurnSchema(enabled)
+  const json = JSON.stringify(z.toJSONSchema(fallback, { target: 'draft-7', io: 'input' }))
+  for (const name of ['research_search', 'read_sources', 'patch_report']) {
+    assert.ok(json.includes(JSON.stringify(tools[name]!.description)))
+  }
+  assert.match(tools.research_search!.description!, /4–8.*sourcePreference=primary.*github\.com/)
+  assert.match(
+    tools.patch_report!.description!,
+    /targetHeadings.*title and lead.*Matching headings/,
+  )
+  for (const prompt of [searchPlanningRules, searchQueryGuidance('firecrawl')]) {
+    assert.match(prompt, /4–8.*Avoid "OpenClaw agent skill.*use "OpenClaw repository license"/)
+    assert.match(prompt, /Preserve exact error messages, standards, paper titles/)
+  }
+
+  const tasks = [
+    {
+      query: 'OpenClaw repository license',
+      researchGoal: 'Verify the project license',
+      sourcePreference: 'primary',
+      includeDomains: ['github.com'],
+    },
+    {
+      query: 'A full paper title where the exact wording is longer than eight words',
+      researchGoal: 'Find the exact paper',
+      sourcePreference: 'primary',
+      includeDomains: ['arxiv.org'],
+    },
+  ]
+  assert.deepEqual(agentToolInputSchemas.research_search.parse({ tasks }), { tasks })
+  assert.equal(
+    fallback.safeParse({ toolCalls: [{ toolName: 'research_search', args: { tasks } }] }).success,
+    true,
+  )
+})
+
 it('selects blocks by citation or nested heading, preserving order and CRLF offsets', () => {
   const report = [
     '# Summary',
@@ -117,7 +157,7 @@ it('selects blocks by citation or nested heading, preserving order and CRLF offs
   })
   assert.deepEqual(
     selected.map(({ markdown }) => markdown.trim()),
-    ['Summary [2].', 'Outline [1].', 'Sampling.', 'Result [2].'],
+    ['Summary [2].', '## Methods', 'Outline [1].', 'Sampling.', 'Result [2].'],
   )
   for (const block of selected) assert.equal(report.slice(block.id, block.end), block.markdown)
   assert.deepEqual(findReportBlocksForPatch(report, { headingQueries: ['missing'] }), [])

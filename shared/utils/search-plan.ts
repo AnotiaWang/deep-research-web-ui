@@ -57,19 +57,21 @@ export function resolveSearchPlan(plan: SearchPlan, inherited?: SearchConstraint
   return result
 }
 
+const focusedQueryGuidance =
+  'Cover one evidence gap per query. Aim for 4–8 words in English or a short phrase in languages without word spacing. Preserve exact error messages, standards, paper titles, model numbers, and technical identifiers even when longer. Avoid "OpenClaw agent skill license pricing GitHub official docs paper alternatives architecture deployment examples guide"; use "OpenClaw repository license" and search other gaps separately.'
+
 export const searchPlanningRules = `Plan a search task, not a bag of keywords.
-- Each query covers ONE angle. Choose concise domain keywords, an exact identifier or phrase, or a natural-language question according to the task. Preserve error messages, standards, paper titles, model numbers, and technical terminology; never force these into a conversational sentence or truncate by word count.
-- Avoid unrelated keyword piles and source-type alternatives such as "official blog OR paper". Academic terms and Boolean alternatives can be meaningful in professional searches; use only syntax explicitly supported by the current provider. Never send database-specific field syntax to a general web engine.
-- Separate filters into intent (general/news), timeRange (day/week/month/year) OR startDate/endDate (YYYY-MM-DD), and includeDomains (bare domains, only when explicitly requested or already verified in prior sources). Omit unused fields. Never invent a domain or a publisher whitelist.
+ - ${focusedQueryGuidance}
+ - Avoid unrelated keyword piles and source-type alternatives such as "official blog OR paper". Academic terms and Boolean alternatives can be meaningful in professional searches; use only syntax explicitly supported by the current provider. Never send database-specific field syntax to a general web engine.
+ - Separate filters into intent (general/news), timeRange (day/week/month/year) OR startDate/endDate (YYYY-MM-DD), and includeDomains (bare domains). Use domain filters when explicitly requested or already verified in prior sources. With sourcePreference=primary, you may use a known authoritative host on the first verification search: github.com for a project repository, arxiv.org for a preprint, or a verified official site for documentation. Omit unused filters and never guess an official domain or invent a publisher whitelist.
 - For recent/latest news without an explicit period, use timeRange=week. Honor explicit dates using today's date; do not invent a month from model memory. Filters describe publication windows; verify event dates separately in source text.
 - Broad AI news requires complementary discovery queries covering models, products, and industry; do not silently narrow it to LLM papers. Example: query="AI product launches", intent="news", timeRange="week", sourcePreference="any".
-- First discover events broadly. Once an entity/event is known, follow up with its name to find primary evidence, using intent=general and sourcePreference=primary. Source preference is an extraction preference, not a keyword or a hard domain filter.
+ - First discover events broadly. Once an entity/event is known, follow up with its name to find primary evidence, using intent=general and sourcePreference=primary. Source preference guides evidence selection; use a separate domain filter only when the target warrants it.
 - Follow-ups and rewrites must keep the requested time window and inherited domain restrictions. A weak result is not permission to broaden dates or domains. Stay within the query budget.`
 
 /** The same provider guidance is used for planning, extraction rewrites and quote repair. */
-export function searchQueryGuidance(provider?: ConfigWebSearchProvider) {
-  const common =
-    'Prefer structured time and domain fields when available. Keep user-required exact identifiers and phrases when rewriting; simplify incidental wording, not the research constraints.'
+export function searchQueryGuidance(provider?: ConfigWebSearchProvider): string {
+  const common = `${focusedQueryGuidance} Prefer structured time and domain fields when available. When rewriting, simplify incidental wording and retain the research constraints.`
   if (provider === 'firecrawl')
     return `${common} Current provider: Firecrawl. Supported query syntax: quoted exact phrases, -excluded terms, site:, filetype:, intitle:, inurl:. Use sparingly when the task benefits, e.g. intitle:"retrieval augmented generation" filetype:pdf. Boolean groups are not advertised by this adapter.`
   if (provider === 'parallel')

@@ -352,8 +352,12 @@
                   </div>
                   <PlanChecklist
                     v-else-if="part.type === 'plan'"
-                    :steps="part.steps"
-                    :goal="part.goal"
+                    :steps="(part === latestPlanPart && thread?.currentPlan?.steps) || part.steps"
+                    :goal="
+                      part === latestPlanPart && thread?.currentPlan
+                        ? thread.currentPlan.goal
+                        : part.goal
+                    "
                     :active="isRunning && part === latestPlanPart"
                   />
                   <ActivityStepItem

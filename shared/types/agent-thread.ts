@@ -1,9 +1,15 @@
-import type { OrchestratorExecutionMode } from '~~/shared/types/config'
+import type {
+  AiApiProtocol,
+  ConfigAiProvider,
+  ConfigWebSearchProvider,
+  OrchestratorExecutionMode,
+} from '~~/shared/types/config'
 import type {
   ExtractionReasoningPass,
   ResearchLearning,
   ResearchReadTarget,
 } from '~~/shared/types/research-session'
+import type { ReportRevisionIssue } from '~~/shared/utils/report-revision'
 import type { SearchAssessment } from '~~/shared/utils/search-assessment'
 import type { SearchFailureReason } from '~~/shared/utils/search-failure'
 import type { SearchConstraints, SearchLimitation, SearchPlan } from '~~/shared/utils/search-plan'
@@ -21,9 +27,9 @@ export const AGENT_BUDGET_PRESETS = {
 >
 
 export const FOLLOWUP_BUDGET_TOPUP = {
-  minRemainingSearches: 2,
+  minRemainingSearches: 6,
   addSearches: 4,
-  minRemainingReads: 2,
+  minRemainingReads: 4,
   addReads: 4,
 } as const
 
@@ -263,6 +269,11 @@ export interface ResearchGraphNode {
   verifiedCount: number
   error?: string
   searchFailureReason?: SearchFailureReason
+  /** Epoch milliseconds for the start and completion; elapsed milliseconds for durations. */
+  startedAtMs?: number
+  completedAtMs?: number
+  durationMs?: number
+  timings?: { searchMs?: number; readMs?: number; extractMs?: number }
   createdAt: string
   updatedAt: string
 }
@@ -288,12 +299,42 @@ export interface ReportVersion {
   headings: string[]
   citationCount: number
   citedIndices: number[]
+  /** Number of distinct evidence indices cited by this report. */
+  citedCount?: number
+  /** Number of evidence entries available when generating this report. */
+  learningPoolCount?: number
   parentVersionId?: string
   patchSummary?: string
   changedBlockIds?: number[]
   sourceToolCallId?: string
   createdAt: string
 }
+
+/** Public identifiers and counts only; omit private model labels, endpoints, and raw errors. */
+export interface ThreadRunMeta {
+  mode?: 'server' | 'client'
+  aiProvider?: ConfigAiProvider
+  aiModel?: string
+  apiProtocol?: Exclude<AiApiProtocol, 'auto'>
+  searchProvider?: ConfigWebSearchProvider
+  transportFallbackReason?: 'native_tools_unsupported'
+  tokenUsage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+}
+
+export type ThreadDiagnosticEvent =
+  | {
+      type: 'turn_retry'
+      occurredAt?: string
+      turn?: number
+      code?: 'validation' | 'truncated' | 'empty_turn'
+      durationMs?: number
+    }
+  | {
+      type: 'transport_fallback'
+      occurredAt?: string
+      turn?: number
+      reason?: ThreadRunMeta['transportFallbackReason']
+    }
 
 export interface ResearchThread {
   schemaVersion: 2
@@ -304,6 +345,8 @@ export interface ResearchThread {
   status: ThreadStatus
   settings: ThreadSettings
   resolvedTransportMode?: 'tools' | 'json'
+  runMeta?: ThreadRunMeta
+  diagnosticEvents?: ThreadDiagnosticEvent[]
   currentPlan?: { goal?: string; steps: PlanStep[]; updatedAt: string }
   messages: ThreadMessage[]
   steeringQueue: QueuedSteeringMessage[]
@@ -346,6 +389,7 @@ export interface AgentTurnResult {
   reasoningProviderMetadata?: ReasoningProviderMetadata
   toolCalls: AgentToolCall[]
   resolvedMode: 'tools' | 'json'
+  tokenUsage?: ThreadRunMeta['tokenUsage']
 }
 
 export type AgentTurnEvent =
@@ -354,7 +398,13 @@ export type AgentTurnEvent =
   | { type: 'tool-call'; toolCall: AgentToolCall }
   | { type: 'mode-fallback'; from: 'tools'; to: 'json'; reason: string }
   | { type: 'turn-complete'; result: AgentTurnResult }
-  | { type: 'error'; message: string; code: AgentErrorCode; retryable: boolean }
+  | {
+      type: 'error'
+      message: string
+      code: AgentErrorCode
+      retryable: boolean
+      tokenUsage?: ThreadRunMeta['tokenUsage']
+    }
 
 export type AgentToolProgressEvent =
   | { type: 'searching'; nodeId: string; query: string; searchPlan: SearchPlan; attempt: number }
@@ -396,6 +446,11 @@ export type AgentToolProgressEvent =
       nodeId?: string
       message: string
       searchFailureReason?: SearchFailureReason
+      revisionIssues?: Array<{
+        blockId: number
+        reason: ReportRevisionIssue['reason']
+        invalidCitationNumbers: string[]
+      }>
     }
 
 export interface WorkerNodeOutcome {
@@ -409,6 +464,7 @@ export interface WorkerNodeOutcome {
   readUrls?: string[]
   attemptedSearches: SearchPlan[]
   discoveredSources: GraphSourceRef[]
+  discoveredLinks?: Array<{ url: string; title?: string }>
   learnings: ResearchLearning[]
   followUpQuestions: string[]
   assessment?: SearchAssessment
@@ -417,6 +473,8 @@ export interface WorkerNodeOutcome {
   extractedSourceHashes: Record<string, string[]>
   error?: string
   searchFailureReason?: SearchFailureReason
+  timings?: ResearchGraphNode['timings']
+  tokenUsage?: ThreadRunMeta['tokenUsage']
 }
 
 export interface WriteReportOutcome {
@@ -426,6 +484,9 @@ export interface WriteReportOutcome {
   headings: string[]
   citationCount: number
   citedIndices: number[]
+  citedCount?: number
+  learningPoolCount?: number
+  tokenUsage?: ThreadRunMeta['tokenUsage']
 }
 
 export interface PatchReportOutcome {
@@ -434,5 +495,8 @@ export interface PatchReportOutcome {
   headings: string[]
   citationCount: number
   citedIndices: number[]
+  citedCount?: number
+  learningPoolCount?: number
+  tokenUsage?: ThreadRunMeta['tokenUsage']
   changedBlockIds: number[]
 }

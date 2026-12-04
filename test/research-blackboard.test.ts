@@ -77,8 +77,48 @@ describe('V2 blackboard checkpoints', () => {
     resumed.releasePendingNode(retried.nodeId)
     assert.ok(resumed.planTasks([searchPlan('Pending')], 1).length)
     assert.equal(resumed.serialize().budget.usedSearches, 1)
-    assert.deepEqual(resumed.grantFollowUpBudget(), { maxSearches: 6, maxReads: 6 })
-    assert.deepEqual(resumed.grantFollowUpBudget(), { maxSearches: 6, maxReads: 6 })
+    const toppedUp = { maxSearches: 7, maxReads: 6 }
+    assert.deepEqual(resumed.grantFollowUpBudget(), toppedUp)
+    assert.deepEqual(resumed.grantFollowUpBudget(), toppedUp)
+  })
+
+  it('restores tracked URL aliases without changing historical evidence or budget', () => {
+    const tracked = `${url}?ref=explainx`
+    const trackedEvidence = { ...evidence, url: tracked }
+    const snapshot = makeBlackboard({
+      maxReads: 4,
+      initialLearnings: [trackedEvidence],
+    }).serialize()
+    snapshot.discoveredSources = [
+      { url: tracked, sourceNodeId: '0-0', read: false },
+      { url, title: 'Verified source', sourceNodeId: '0-1', read: true },
+      { url: `${url}/new?utm_source=provider`, sourceNodeId: '0-1', read: false },
+    ]
+    snapshot.budget.usedReads = snapshot.usedReads = 2
+    snapshot.attemptedReadUrls = [tracked, `${url}?utm_medium=search`]
+    snapshot.extractedSourceHashes = {
+      [tracked]: [hashSourceContent('first evidence')],
+      [url]: [hashSourceContent('second evidence')],
+    }
+
+    const resumed = hydrateResearchBlackboard(snapshot)
+    assert.equal(resumed.hasReadAttempt(url), true)
+    assert.equal(resumed.isSourceCovered({ url, content: 'first evidence' }), true)
+    assert.equal(resumed.isSourceCovered({ url: tracked, content: 'second evidence' }), true)
+    assert.deepEqual(resumed.getFinalLearnings(), [trackedEvidence])
+    const restored = resumed.serialize()
+    assert.equal(restored.schemaVersion, 2)
+    assert.deepEqual(restored.budget, snapshot.budget)
+    assert.deepEqual(restored.attemptedReadUrls, [url])
+    assert.deepEqual(restored.discoveredSources, [
+      { url, title: 'Verified source', sourceNodeId: '0-0', read: true },
+      { url: `${url}/new`, sourceNodeId: '0-1', read: false },
+    ])
+    const [task] = resumed.planReadTasks(
+      [{ urls: [`${url}/new?ref=explainx`], researchGoal: 'Read the new source' }],
+      { maxCount: 1, remainingReads: 1, independentReadBudget: true },
+    )
+    assert.deepEqual(task?.urls, [`${url}/new`])
   })
 
   it('applies Steering atomically and allows the same query in a newly scoped search', () => {
@@ -260,6 +300,39 @@ describe('query planning', () => {
 })
 
 describe('rounds and search budget', () => {
+  it('tops up only the deficient follow-up budgets and always reaches the explicit floors', () => {
+    const options = {
+      minRemainingSearches: 6,
+      minRemainingReads: 4,
+      addSearches: 4,
+      addReads: 4,
+    }
+    for (const [maxSearches, maxReads, searchCap, readCap] of [
+      [4, 4, 8, 4],
+      [0, 0, 6, 4],
+      [6, 4, 6, 4],
+      [8, 5, 8, 5],
+      [6, 3, 6, 7],
+    ]) {
+      const board = makeBlackboard({ maxSearches, maxReads })
+      const expected = { maxSearches: searchCap, maxReads: readCap }
+      assert.deepEqual(board.grantFollowUpBudget(options), expected)
+      assert.deepEqual(board.grantFollowUpBudget(options), expected)
+    }
+
+    const snapshot = makeBlackboard({ maxSearches: 2, maxReads: 2 }).serialize()
+    snapshot.usedSearches = snapshot.budget.usedSearches = 5
+    snapshot.usedReads = snapshot.budget.usedReads = 3
+    const resumed = hydrateResearchBlackboard(snapshot)
+    assert.deepEqual(resumed.grantFollowUpBudget(options), { maxSearches: 11, maxReads: 7 })
+    assert.deepEqual(resumed.serialize().budget, {
+      maxSearches: 11,
+      usedSearches: 5,
+      maxReads: 7,
+      usedReads: 3,
+    })
+  })
+
   it('estimates the starting budget and reduces it for a retry at a later depth', () => {
     const root = makeBlackboard()
     const retry = makeBlackboard({ currentDepth: 2 })
@@ -408,6 +481,95 @@ describe('source candidates', () => {
       board.getUnreadSourceCandidates().map(({ url, title }) => ({ url, title })),
       [{ url: guide, title: 'Guide' }],
     )
+  })
+
+  it('registers validated body links as unread without spending budget or changing existing provenance', () => {
+    const board = makeBlackboard({
+      maxReads: 2,
+      baseConstraints: { excludeDomains: ['excluded.example'] },
+    })
+    const [origin] = board.planTasks([searchPlan('Read official documentation')], 1)
+    board.recordDiscoveredSources(origin!.nodeId, [{ url: docs, sourceType: 'page' }])
+    const license = 'https://github.com/owner/repo/blob/main/LICENSE'
+    board.recordDiscoveredLinks(origin!.nodeId, [
+      { url: `${license}?ref=explainx`, title: 'License' },
+      { url: `${license}#terms`, title: 'Duplicate' },
+      { url: docs, title: 'Documentation' },
+      { url: 'https://sub.excluded.example/about' },
+      { url: 'https://example.com/%7B%7BrevealButtonHref' },
+    ])
+    assert.equal(board.remainingReads(), 2)
+    assert.deepEqual(board.getFinalLearnings(), [])
+    assert.deepEqual(board.serialize().discoveredSources, [
+      { url: docs, title: 'Documentation', sourceNodeId: origin!.nodeId, read: true },
+      { url: license, title: 'License', sourceNodeId: origin!.nodeId, read: false },
+    ])
+    const plan = board.planReadTasksDetailed(
+      [{ urls: [`${license}?utm_source=search`], researchGoal: 'Verify license terms' }],
+      { maxCount: 1, remainingReads: 2, independentReadBudget: true },
+    )
+    assert.deepEqual(plan.skipped, [])
+    assert.deepEqual(plan.tasks[0]?.urls, [license])
+    assert.equal(plan.tasks[0]?.parentNodeId, origin!.nodeId)
+  })
+
+  it('gives a reason for every skipped URL even after the task and read limits are reached', () => {
+    const board = makeBlackboard({
+      maxReads: 2,
+      baseConstraints: { excludeDomains: ['excluded.example'] },
+    })
+    const excluded = 'https://sub.excluded.example/'
+    const unknown = 'https://example.com/unknown'
+    const alias = `${docs}?ref=explainx`
+    board.recordDiscoveredSources('0', [
+      { url: docs },
+      { url: release },
+      { url: guide, sourceType: 'page' },
+      { url: report },
+      { url: excluded },
+    ])
+    board.recordReadAttempts([guide, report])
+    const options = { maxCount: 1, remainingReads: 1, independentReadBudget: true }
+    const empty = board.planReadTasksDetailed(
+      [{ urls: [docs, unknown], researchGoal: 'No read budget' }],
+      options,
+    )
+    assert.deepEqual(empty, {
+      tasks: [],
+      skipped: [
+        { url: docs, reason: 'over_budget' },
+        { url: unknown, reason: 'not_discovered' },
+      ],
+    })
+    assert.deepEqual(board.getValidParentNodeIds(), ['0'])
+    board.grantFollowUpBudget({ minRemainingReads: 4 })
+    const plan = board.planReadTasksDetailed(
+      [
+        { urls: [docs, alias, report], researchGoal: 'Confirm the docs' },
+        { urls: [guide, release, excluded, unknown, 'garbage'], researchGoal: 'Check more' },
+      ],
+      options,
+    )
+    assert.deepEqual(
+      plan.tasks.map(({ urls }) => urls),
+      [[docs]],
+    )
+    assert.deepEqual(plan.skipped, [
+      { url: alias, reason: 'duplicate' },
+      { url: report, reason: 'already_attempted' },
+      { url: guide, reason: 'already_read' },
+      { url: release, reason: 'over_budget' },
+      { url: excluded, reason: 'excluded_domain' },
+      { url: unknown, reason: 'not_discovered' },
+      { url: 'garbage', reason: 'invalid_url' },
+    ])
+    const pending = [{ urls: [alias], researchGoal: 'Repeat in another call' }]
+    assert.deepEqual(board.planReadTasksDetailed(pending, options), {
+      tasks: [],
+      skipped: [{ url: alias, reason: 'duplicate' }],
+    })
+    board.releasePendingNode(plan.tasks[0]!.nodeId)
+    assert.deepEqual(board.planReadTasks(pending, options)[0]?.urls, [docs])
   })
 
   it('rejects unknown, unreadable and read URLs, with normalized deduplication across a batch', () => {

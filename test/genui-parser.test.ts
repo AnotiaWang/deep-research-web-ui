@@ -233,7 +233,12 @@ it('keeps both evidence-bound prompts within 450 tokens and names the entire cat
   assert.match(report, /Max 1–3 per report/)
   for (const prompt of [chat, report]) {
     assert.ok(countTokens(prompt) <= 450, `${countTokens(prompt)} tokens`)
-    assert.equal(prompt.match(/"op":"add"/g)?.length, 3)
+    const [example, extra] = splitMixedMarkdownAndSpecs(prompt).filter(
+      ({ type }) => type === 'spec',
+    )
+    assert.ok(example?.closed && example.spec, 'prompt must include a valid JSONL example')
+    assert.equal(extra, undefined)
+    assert.deepEqual(extractSpecCitations(example.spec), [1])
     assert.ok(GENUI_COMPONENT_NAMES.every((name) => prompt.includes(`${name}{`)))
   }
 })

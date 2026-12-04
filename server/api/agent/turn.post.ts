@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { resolveOrchestratorMode, runAgentTurnLocal } from '~~/lib/agent/transport'
+import {
+  publicAgentRunMeta,
+  resolveOrchestratorMode,
+  runAgentTurnLocal,
+} from '~~/lib/agent/transport'
 import { assertAccessAuthorized } from '~~/server/utils/access'
 import { readApiBody, REQUEST_BODY_LIMITS } from '~~/server/utils/request-body'
 import {
@@ -46,8 +50,20 @@ export default defineEventHandler(async (event) => {
     Number(runtimeConfig.public.agentTurnTimeoutMs),
     {
       async run(write, signal) {
+        const { aiModel, aiProvider, apiProtocol, searchProvider } = publicAgentRunMeta(
+          'server',
+          aiConfig,
+          search.provider,
+        )
         const writeMeta = (resolvedMode: 'tools' | 'json') =>
-          write({ type: 'meta', resolvedMode, model: aiConfig.model, provider: aiConfig.provider })
+          write({
+            type: 'meta',
+            resolvedMode,
+            model: aiModel,
+            provider: aiProvider,
+            apiProtocol,
+            searchProvider,
+          })
         writeMeta(resolveOrchestratorMode(aiConfig, request.mode))
         // The same transport used in Client Mode generates the system prompt and workspace context
         // from the validated structure. The server never accepts a system message or prompt string.

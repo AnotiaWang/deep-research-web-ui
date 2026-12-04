@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 import { countTokens } from '../lib/ai/providers.ts'
-import { writeFinalReport } from '../lib/core/report.ts'
+import { buildReportRevisionRepairPrompt, writeFinalReport } from '../lib/core/report.ts'
+import type { FailedReportRevisionBlock } from '../shared/utils/report-revision.ts'
 import {
   MockLanguageModelV3,
   modelFinish,
@@ -53,6 +54,10 @@ describe('writeFinalReport context budget', () => {
     assert.equal(maxTokens, undefined)
     assert.match(prompt, /<learning index="1"/)
     assert.doesNotMatch(prompt, /<learning index="60"/)
+    assert.match(prompt, /independent numbered citation tags/)
+    assert.match(prompt, /Never use citation ranges such as \[1\]–\[5\] or \[1-5\]/)
+    assert.match(prompt, /align the measurement scope and as-of dates/)
+    assert.match(prompt, /changes over time from conflicts/)
     // 4k output reserve and a 10% tokenizer margin
     assert.ok(countTokens(system) + countTokens(prompt) <= 16_000 - 4_000)
   })
@@ -75,7 +80,60 @@ describe('writeFinalReport context budget', () => {
     assert.ok(citations.includes(40) && citations.includes(59) && citations.includes(60))
     assert.ok(citations.includes(1))
     assert.ok(citations.length < learnings.length)
+    assert.match(prompt, /single heading at the same level/)
+    assert.match(prompt, /selected headings, introduction, and closing paragraphs/)
+    assert.match(prompt, /Never use citation ranges/)
+    assert.match(prompt, /align the measurement scope and as-of dates/)
     assert.ok(countTokens(system) + countTokens(prompt) <= 16_000 - 2_000)
+  })
+
+  it('streams a repair prompt for failed blocks only and keeps their evidence numbering', async () => {
+    const revision = {
+      instruction: 'Compare adoption over time.',
+      firstNewCitation: 59,
+      blocks: [
+        { id: 8, markdown: 'Successful block [51].' },
+        { id: 100, markdown: 'Original failed block [50].' },
+      ],
+    }
+    const failedBlocks: FailedReportRevisionBlock[] = [
+      {
+        blockId: 100,
+        rejectedMarkdown: 'Rejected attempt [50]–[58].',
+        issues: [
+          { reason: 'citation_range', invalidCitationNumbers: [], excerpt: 'Rejected [50]–[58]' },
+        ],
+      },
+    ]
+    const { system, prompt } = await capturePrompt({
+      prompt: 'Adoption comparison',
+      language: 'English',
+      learnings,
+      aiConfig: { ...aiConfig, maxOutputTokens: 2_000 },
+      revision,
+      repairFailedBlocks: failedBlocks,
+    })
+    assert.match(prompt, /Original blocks to repair: \[{"id":100,"markdown":"Original failed block/)
+    assert.match(prompt, /"blockId":100.*"reason":"citation_range"/)
+    assert.match(prompt, /Rejected attempt \[50\]–\[58\]/)
+    assert.match(prompt, /only the supplied failed block IDs/)
+    assert.match(prompt, /Never use citation ranges/)
+    assert.doesNotMatch(prompt, /Successful block/)
+    for (const index of [50, 58, 59, 60]) assert.ok(prompt.includes(`"citation":${index},`))
+    assert.ok(countTokens(system) + countTokens(prompt) <= 16_000 - 2_000)
+
+    assert.throws(
+      () =>
+        buildReportRevisionRepairPrompt({
+          prompt: 'Adoption comparison',
+          language: 'English',
+          learnings,
+          revision,
+          failedBlocks: [{ ...failedBlocks[0]!, blockId: 999 }],
+          promptBudget: 10_000,
+        }),
+      /blocks from the original revision/,
+    )
   })
 
   it('fails clearly when required revision evidence cannot fit', () => {

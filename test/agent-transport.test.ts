@@ -533,7 +533,7 @@ it('gives the lead agent a UTC date, search caps, and distinct guidance by reque
   )
   assert.match(
     dynamicContext,
-    /Budget \(cap, not a quota\): searches \d+\/\d+ remaining; reads \d+\/\d+ remaining\./,
+    /Budget \(cap, not a quota\): searches used \d+\/\d+ \(\d+ remaining\); reads used \d+\/\d+ \(\d+ remaining\)\./,
   )
   assert.match(
     system,
@@ -553,16 +553,40 @@ it('gives the lead agent a UTC date, search caps, and distinct guidance by reque
   assert.match(system, /Explicitly identify conflicting evidence and use write_report/)
   assert.match(system, /Use update_plan only for multi-step research or when scopeUpdate is needed/)
   assert.match(system, /do not make an extra tool call just to check off the final step/)
+  assert.match(
+    system,
+    /After a successful write_report or patch_report.*key conclusion and material risks/,
+  )
+  assert.match(system, /Do not repeat the report's sections, evidence, or metric list/)
 
   const { requests } = await turn({ mode: 'tools' }, [...text('Answer.'), finish()])
   const search = requests[0]?.tools?.find(
     (tool) => tool.type === 'function' && tool.name === 'research_search',
   )
   assert.equal(search?.type, 'function')
-  assert.equal(
-    search.description,
-    'Run 1 to 4 targeted search tasks for distinct evidence gaps. Use 1 focused query for simple lookups; batch multiple angles only for multi-faceted research.',
-  )
+  assert.match(search.description ?? '', /^Run 1 to 4 targeted search.*evidence gaps?/)
+})
+
+it('distinguishes used and remaining budget even when one or both tools are exhausted', () => {
+  for (const [usedSearches, usedReads, remainingReads] of [
+    [7, 5, 3],
+    [10, 5, 3],
+    [11, 8, 0],
+  ]) {
+    const { dynamicContext } = buildAgentPrompts({
+      ...request,
+      blackboard: {
+        ...request.blackboard,
+        budget: { maxSearches: 10, usedSearches, maxReads: 8, usedReads },
+      },
+    })
+    assert.ok(
+      dynamicContext.includes(
+        `searches used ${usedSearches}/10 (${Math.max(0, 10 - usedSearches)} remaining); reads used ${usedReads}/8 (${remainingReads} remaining).`,
+      ),
+    )
+    assert.equal(dynamicContext.includes('Research budget exhausted.'), remainingReads === 0)
+  }
 })
 
 it('requires entity verification before planning in native and JSON modes, including steering', async () => {
@@ -581,6 +605,7 @@ it('requires entity verification before planning in native and JSON modes, inclu
   for (const { requests } of [native, json]) {
     const system = requests[0]?.prompt.find(({ role }) => role === 'system')?.content
     assert.match(system!, /one focused research_search to identify and verify it/)
+    assert.match(system!, /Treat short names such as "X" as ambiguous/)
     assert.match(system!, /do not call update_plan in the same batch/)
     assert.match(system!, /\[User Steering Update\].*search to verify it before replying/)
     assert.match(system!, /verified workspace evidence already supports the answer/)
