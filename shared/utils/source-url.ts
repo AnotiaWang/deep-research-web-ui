@@ -40,6 +40,24 @@ export function normalizeReadableUrl(value: string): string | undefined {
   return normalizedUrl(value)?.href
 }
 
+function canonicalMirrorHost(hostname: string): { host: string; isMobile: boolean } {
+  const labels = hostname.toLowerCase().split('.')
+  if (labels.length < 3) return { host: hostname.toLowerCase(), isMobile: false }
+  let isMobile = false
+  const kept: string[] = []
+  for (let index = 0; index < labels.length; index++) {
+    const label = labels[index]!
+    const isRegistrableTail = index >= labels.length - 2
+    if (!isRegistrableTail && (label === 'm' || label === 'mobile')) {
+      isMobile = true
+      continue
+    }
+    if (index === 0 && label === 'www') continue
+    kept.push(label)
+  }
+  return { host: kept.join('.'), isMobile }
+}
+
 /** Filter and rank search candidates without changing the URLs used as evidence. */
 export function cleanSearchResults(
   results: readonly WebSearchResult[],
@@ -48,7 +66,13 @@ export function cleanSearchResults(
   const targetLanguage = (options?.targetLanguage?.trim() || 'en').toLowerCase().split(/[-_]/)[0]
   const urls = new Set<string>()
   const snapshots = new Set<string>()
-  const candidates: Array<{ result: WebSearchResult; language?: string; pageKey: string }> = []
+  const mirrors = new Map<string, number>()
+  const candidates: Array<{
+    result: WebSearchResult
+    language?: string
+    pageKey: string
+    isMobile: boolean
+  }> = []
   for (const result of results) {
     const url = normalizedUrl(result.url)
     if (!url || urls.has(url.href)) continue
@@ -69,7 +93,25 @@ export function cleanSearchResults(
     const prefix = isGitHub ? null : localePrefix.exec(url.pathname)
     const language = prefix?.[1]?.toLowerCase()
     const path = url.pathname.slice(prefix?.[0].length ?? 0) || '/'
-    candidates.push({ result, language, pageKey: `${url.host}${path}${url.search}` })
+    const { host: mirrorHost, isMobile } = canonicalMirrorHost(url.hostname)
+    const normalizedPath = url.pathname.replace(/\/+$/, '') || '/'
+    const mirrorKey = JSON.stringify([mirrorHost, url.port, normalizedPath, url.search])
+    const entry = {
+      result,
+      language,
+      pageKey: `${url.host}${path}${url.search}`,
+      isMobile,
+    }
+    const existingIndex = mirrors.get(mirrorKey)
+    if (existingIndex !== undefined) {
+      // Fold mobile/desktop mirrors of the same page, preferring the desktop URL.
+      if (candidates[existingIndex]!.isMobile && !isMobile) {
+        candidates[existingIndex] = entry
+      }
+      continue
+    }
+    mirrors.set(mirrorKey, candidates.length)
+    candidates.push(entry)
   }
 
   const hasTargetLanguage = candidates.some(({ language }) => language === targetLanguage)

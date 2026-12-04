@@ -284,6 +284,18 @@
     if (ids.length && current && !ids.includes(current)) ids.unshift(current)
     return ids
   })
+  const selectedExtractorModel = computed({
+    get: () => config.value.ai.extractorModel ?? '',
+    set: (value: string) => {
+      config.value.ai.extractorModel = value.trim() || undefined
+    },
+  })
+  const extractorModelOptions = computed(() => {
+    const ids = aiModels.value.map(({ id }) => id)
+    const current = selectedExtractorModel.value
+    if (ids.length && current && !ids.includes(current)) ids.unshift(current)
+    return ids
+  })
   const openRouterModelHints = computed(() => {
     if (config.value.ai.provider !== 'openrouter') return []
     const model = aiModels.value.find(({ id }) => id === selectedAiModel.value)
@@ -360,6 +372,11 @@
   function createAndSelectAiModel(model: string) {
     if (!aiModelOptions.value.includes(model)) aiModels.value.push({ id: model })
     selectedAiModel.value = model
+  }
+
+  function createAndSelectExtractorModel(model: string) {
+    if (!extractorModelOptions.value.includes(model)) aiModels.value.push({ id: model })
+    selectedExtractorModel.value = model
   }
 
   // Invalidate the previous request immediately; debounce only the next fetch.
@@ -677,6 +694,38 @@
                 />
               </UFormField>
               <UFormField
+                :label="$t('settings.ai.extractorModel')"
+                :help="$t('settings.ai.extractorModelHelp')"
+              >
+                <div class="flex items-center gap-1.5">
+                  <UInputMenu
+                    v-if="extractorModelOptions.length && !isServerMode"
+                    v-model="selectedExtractorModel"
+                    class="w-full"
+                    :items="extractorModelOptions"
+                    :placeholder="$t('settings.ai.extractorModelPlaceholder')"
+                    create-item
+                    @create="createAndSelectExtractorModel"
+                  />
+                  <UInput
+                    v-else
+                    v-model="selectedExtractorModel"
+                    class="w-full"
+                    :placeholder="$t('settings.ai.extractorModelPlaceholder')"
+                    :disabled="isServerMode"
+                  />
+                  <UButton
+                    v-if="selectedExtractorModel && !isServerMode"
+                    icon="i-lucide-x"
+                    color="neutral"
+                    variant="ghost"
+                    size="sm"
+                    :aria-label="$t('settings.ai.extractorModelClear')"
+                    @click="selectedExtractorModel = ''"
+                  />
+                </div>
+              </UFormField>
+              <UFormField
                 v-if="config.ai.model && aiModelSettings.efforts.length"
                 :label="$t('settings.ai.reasoningEffort')"
                 :help="$t('settings.ai.reasoningEffortHelp')"
@@ -818,7 +867,9 @@
                   />
                 </template>
                 <LangSwitcher
-                  :value="config.webSearch.searchLanguage"
+                  :value="(config.webSearch.searchLanguage || undefined) as any"
+                  allow-auto
+                  :auto-label="$t('settings.webSearch.queryLanguageAuto')"
                   @update="config.webSearch.searchLanguage = $event"
                   private
                   :disabled="isServerMode"

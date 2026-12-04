@@ -1,5 +1,6 @@
 import type {
   AiApiProtocol,
+  AiReasoningEffort,
   ConfigAiProvider,
   ConfigWebSearchProvider,
   OrchestratorExecutionMode,
@@ -315,8 +316,11 @@ export interface ThreadRunMeta {
   mode?: 'server' | 'client'
   aiProvider?: ConfigAiProvider
   aiModel?: string
+  extractorModel?: string
   apiProtocol?: Exclude<AiApiProtocol, 'auto'>
+  reasoningEffort?: AiReasoningEffort
   searchProvider?: ConfigWebSearchProvider
+  searchLanguage?: string
   transportFallbackReason?: 'native_tools_unsupported'
   tokenUsage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number }
 }

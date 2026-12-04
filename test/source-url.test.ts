@@ -80,3 +80,24 @@ it('demotes mirrors only when a likely English main page or preferred language i
     [unrelated, repo, zh, ru, tr, bg],
   )
 })
+
+it('folds mobile and desktop mirrors of the same page, preferring the desktop URL', () => {
+  const smzdmMobile = result('https://post.m.smzdm.com/p/aqrnw6zk', 'SMZDM Mobile')
+  const smzdmDesktop = result('https://post.smzdm.com/p/aqrnw6zk', 'SMZDM Desktop')
+  const wikiMobile = result('https://en.m.wikipedia.org/wiki/AITO_M7', 'Wiki Mobile')
+  const wikiDesktop = result('https://en.wikipedia.org/wiki/AITO_M7', 'Wiki Desktop')
+  const huxiuMobile = result('https://m.huxiu.com/article/4845665.html', 'Huxiu Mobile')
+  const huxiuDesktop = result('https://www.huxiu.com/article/4845665.html', 'Huxiu Desktop')
+  const standaloneMobile = result('https://m.example.org/news/1', 'Standalone Mobile')
+
+  const cleaned = cleanSearchResults([
+    smzdmMobile,
+    smzdmDesktop,
+    wikiDesktop,
+    wikiMobile,
+    huxiuMobile,
+    huxiuDesktop,
+    standaloneMobile,
+  ])
+  assert.deepEqual(cleaned, [smzdmDesktop, wikiDesktop, huxiuDesktop, standaloneMobile])
+})

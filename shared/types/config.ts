@@ -30,6 +30,8 @@ export interface ConfigAi {
   apiKey?: string
   apiBase?: string
   model: string
+  /** Optional lighter/faster model used for evidence extraction. Leave empty to reuse `model`. */
+  extractorModel?: string
   protocol?: AiApiProtocol
   reasoningEffort?: AiReasoningEffort
   /** Leave unset to use the provider's default sampling temperature. */
@@ -72,6 +74,7 @@ export interface ServerRuntimeConfig {
   aiProvider: ConfigAiProvider
   aiProtocol: string
   aiModel: string
+  aiExtractorModel: string
   aiContextSize: number
   aiMaxOutputTokens: number
   aiReasoningEffort: string
@@ -93,6 +96,7 @@ export interface PublicRuntimeConfig {
   aiProvider: ConfigAiProvider
   aiProtocol: string
   aiModel: string
+  aiExtractorModel: string
   aiContextSize: number
   aiMaxOutputTokens: number
   aiReasoningEffort: string

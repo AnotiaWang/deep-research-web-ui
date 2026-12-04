@@ -14,7 +14,6 @@ import {
   collectExtractedSourceHashes,
   hashSourceContent,
   isExcludedSource,
-  normalizeQueryKey,
   normalizeSourceContent,
 } from '~~/lib/core/research-blackboard'
 import type { WebSearchFunction } from '~~/lib/core/web-search'
@@ -33,7 +32,13 @@ import type {
   ResearchReadTarget,
 } from '~~/shared/types/research-session'
 import type { WebSearchResult } from '~~/shared/types/types'
-import { abortable, isAbortError, isTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
+import {
+  abortable,
+  isAbortError,
+  isTimeoutError,
+  OperationTimeoutError,
+  throwIfAborted,
+} from '~~/shared/utils/abort'
 import { agentApiLimits } from '~~/shared/utils/agent-api'
 import { parseStreamingJson, removeJsonMarkdown, structuredOutputError } from '~~/shared/utils/json'
 import {
@@ -62,11 +67,15 @@ import {
 import { cleanSearchResults, normalizeReadableUrl } from '~~/shared/utils/source-url'
 import { getStreamErrorMessage } from '~~/shared/utils/stream-error'
 
+export const DEFAULT_EXTRACTION_PASS_TIMEOUT_MS = 60_000
+
 export interface WorkerDeps {
   aiConfig: ConfigAi
   webSearchFunction?: WebSearchFunction
   readSource?: ReadSourceFunction
   signal?: AbortSignal
+  /** Soft per-pass timeout for evidence extraction so one stalled LLM call cannot exhaust the whole tool deadline. */
+  extractionPassTimeoutMs?: number
 }
 
 interface EvidenceWorkerInput {
@@ -155,9 +164,39 @@ function addTokenUsage(total: TokenUsage, usage: TokenUsage) {
   }
 }
 
+function createExtractionPassSignal(parentSignal: AbortSignal | undefined, timeoutMs: number) {
+  const controller = new AbortController()
+  const forwardAbort = () => controller.abort(parentSignal?.reason)
+  if (parentSignal?.aborted) {
+    controller.abort(parentSignal.reason)
+  } else {
+    parentSignal?.addEventListener('abort', forwardAbort, { once: true })
+  }
+  const timer =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort(new OperationTimeoutError('Evidence extraction timed out.'))
+        }, timeoutMs)
+      : undefined
+  return {
+    signal: controller.signal,
+    timedOut: () => !parentSignal?.aborted && isTimeoutError(controller.signal.reason),
+    cleanup() {
+      if (timer !== undefined) clearTimeout(timer)
+      parentSignal?.removeEventListener('abort', forwardAbort)
+    },
+  }
+}
+
 async function* runEvidenceWorker(
   input: SearchWorkerInput | ReadSourcesWorkerInput,
-  { aiConfig, webSearchFunction, readSource = webSearchFunction?.readSource, signal }: WorkerDeps,
+  {
+    aiConfig,
+    webSearchFunction,
+    readSource = webSearchFunction?.readSource,
+    signal,
+    extractionPassTimeoutMs = DEFAULT_EXTRACTION_PASS_TIMEOUT_MS,
+  }: WorkerDeps,
 ): AsyncGenerator<AgentToolProgressEvent> {
   const { nodeId, parentNodeId, language, scopeConstraints } = input
   const explicitRead = 'urls' in input
@@ -288,7 +327,7 @@ async function* runEvidenceWorker(
   let passNumber = 0
   try {
     throwIfAborted(signal)
-    let plan = explicitRead
+    const plan = explicitRead
       ? undefined
       : resolveSearchPlan(
           {
@@ -298,145 +337,157 @@ async function* runEvidenceWorker(
           },
           scopeConstraints.searchConstraints,
         )
-    for (let attempt = 1; attempt <= (explicitRead ? 1 : 2); attempt++) {
+    let limitations: SearchLimitation[] = []
+    let fetched: WebSearchResult[]
+    if (explicitRead) {
+      const urls = [...new Set(input.urls.map(normalizeReadableUrl))]
+        .filter((url): url is string => !!url && allowed(url) && !reader.hasReadAttempt(url))
+        .slice(0, sourceReadLimits.perNode)
+      outcome.readUrls = urls
+      const pages = yield* readPages(urls.map((url) => ({ url, question: input.researchGoal })))
+      fetched = pages.map(({ page }) => page)
+    } else {
+      if (!webSearchFunction || !plan) throw new Error('Web search is unavailable.')
+      outcome.plan = plan
+      outcome.query = plan.query
+      yield { type: 'searching', nodeId, query: plan.query, searchPlan: plan, attempt: 1 }
       throwIfAborted(signal)
-      let limitations: SearchLimitation[] = []
-      let fetched: WebSearchResult[]
-      if (explicitRead) {
-        const urls = [...new Set(input.urls.map(normalizeReadableUrl))]
-          .filter((url): url is string => !!url && allowed(url) && !reader.hasReadAttempt(url))
-          .slice(0, sourceReadLimits.perNode)
-        outcome.readUrls = urls
-        const pages = yield* readPages(urls.map((url) => ({ url, question: input.researchGoal })))
-        fetched = pages.map(({ page }) => page)
-      } else {
-        if (!webSearchFunction || !plan) throw new Error('Web search is unavailable.')
-        outcome.plan = plan
-        outcome.query = plan.query
-        yield { type: 'searching', nodeId, query: plan.query, searchPlan: plan, attempt }
-        throwIfAborted(signal)
-        outcome.attemptedSearches.push(plan)
-        searchingWeb = true
-        const startedAt = performance.now()
-        try {
-          fetched = await abortable(
-            webSearchFunction(plan.query, {
-              ...plan,
-              maxResults: 5,
-              ...(input.searchLanguage && { lang: input.searchLanguage }),
-              signal,
-              onNotice(value) {
-                limitations = value
-              },
-            }),
+      outcome.attemptedSearches.push(plan)
+      searchingWeb = true
+      const startedAt = performance.now()
+      try {
+        fetched = await abortable(
+          webSearchFunction(plan.query, {
+            ...plan,
+            maxResults: 5,
+            ...(input.searchLanguage && { lang: input.searchLanguage }),
             signal,
-          )
-        } finally {
-          timings.searchMs += performance.now() - startedAt
-        }
-        searchingWeb = false
+            onNotice(value) {
+              limitations = value
+            },
+          }),
+          signal,
+        )
+      } finally {
+        timings.searchMs += performance.now() - startedAt
       }
-      throwIfAborted(signal)
-      fetched = fetched.filter(allowedResult)
-      if (!explicitRead) {
-        fetched = cleanSearchResults(fetched, { targetLanguage: input.searchLanguage ?? language })
-        for (const { url } of fetched) retrieved.add(normalizeReadableUrl(url)!)
-      }
-      reader.remember(fetched)
-      outcome.limitations = [...new Set([...outcome.limitations, ...limitations])]
-      yield {
-        type: 'search_complete',
-        nodeId,
-        results: recordSources(fetched),
-        limitations: outcome.limitations,
-        ...(!explicitRead && { retrievedCount: retrieved.size }),
-      }
-      let results = fetched.filter((source) => !isCovered(source))
-      if (fetched.length && !results.length) {
-        assessments.push({
-          ...assessSearchLearnings([], [], []).assessment,
-          reason: 'already_extracted',
-          resultsCount: fetched.length,
-        })
-        break
-      }
-      if (explicitRead && !results.length) {
-        assessments.push(assessSearchLearnings([], [], []).assessment)
-        break
-      }
-
-      let passKind: ExtractionReasoningPassKind = attempt === 2 ? 'rewrite' : 'initial'
+      searchingWeb = false
+    }
+    throwIfAborted(signal)
+    fetched = fetched.filter(allowedResult)
+    if (!explicitRead) {
+      fetched = cleanSearchResults(fetched, { targetLanguage: input.searchLanguage ?? language })
+      for (const { url } of fetched) retrieved.add(normalizeReadableUrl(url)!)
+    }
+    reader.remember(fetched)
+    outcome.limitations = [...new Set([...outcome.limitations, ...limitations])]
+    yield {
+      type: 'search_complete',
+      nodeId,
+      results: recordSources(fetched),
+      limitations: outcome.limitations,
+      ...(!explicitRead && { retrievedCount: retrieved.size }),
+    }
+    let results = fetched.filter((source) => !isCovered(source))
+    if (fetched.length && !results.length) {
+      assessments.push({
+        ...assessSearchLearnings([], [], []).assessment,
+        reason: 'already_extracted',
+        resultsCount: fetched.length,
+      })
+    } else if (explicitRead && !results.length) {
+      assessments.push(assessSearchLearnings([], [], []).assessment)
+    } else if (!explicitRead && !results.length) {
+      assessments.push(assessSearchLearnings([], [], []).assessment)
+    } else {
+      let passKind: ExtractionReasoningPassKind = 'initial'
       let missingQuestions: string[] = []
       let alreadyExtracted: string[] | undefined
       let repairAnchorFailures: LearningAnchorFailure[] | undefined
       let readRequests: ProcessedSearchResult['readRequests']
-      let goalAnswered: ProcessedSearchResult['goalAnswered']
-      let primarySourceFound: ProcessedSearchResult['primarySourceFound']
-      let rewriteQuery: string | undefined
       let pageLinks: ReturnType<typeof validateDiscoveredLinks> = []
       while (true) {
         const passId = String(++passNumber)
         extractStartedAt = performance.now()
-        const stream = processSearchResult({
-          query: outcome.query,
-          searchPlan: plan,
-          searchProvider: webSearchFunction?.provider,
-          repairExtraction: passKind === 'repair',
-          repairAnchorFailures,
-          alreadyExtracted,
-          canRead:
-            reader.available &&
-            !readAttempted &&
-            (autoReadPool?.remainingReads() ?? reader.remainingReads()) > 0,
-          focusQuery: explicitRead ? input.researchGoal : undefined,
-          researchGoal: [
-            outcome.researchGoal,
-            ...scopeConstraints.scopeNotes,
-            ...missingQuestions,
-          ].join('\n'),
-          results,
-          language,
-          aiConfig,
-          signal,
-          numFollowUpQuestions: input.numFollowUpQuestions,
-        })
-        let raw = ''
-        let finishReason: string | undefined
-        async function* capture() {
-          for await (const part of stream.fullStream) {
-            throwIfAborted(signal)
-            if (part.type === 'finish') {
-              finishReason = part.finishReason
-              addTokenUsage(tokenUsage, part.totalUsage)
+        const passTimeout = createExtractionPassSignal(signal, extractionPassTimeoutMs)
+        let extraction: ReturnType<typeof finalExtractionSchema.parse>
+        try {
+          const stream = processSearchResult({
+            query: outcome.query,
+            searchPlan: plan,
+            searchProvider: webSearchFunction?.provider,
+            repairExtraction: passKind === 'repair',
+            repairAnchorFailures,
+            alreadyExtracted,
+            canRead:
+              reader.available &&
+              !readAttempted &&
+              (autoReadPool?.remainingReads() ?? reader.remainingReads()) > 0,
+            focusQuery: explicitRead ? input.researchGoal : undefined,
+            researchGoal: [
+              outcome.researchGoal,
+              ...scopeConstraints.scopeNotes,
+              ...missingQuestions,
+            ].join('\n'),
+            results,
+            language,
+            aiConfig,
+            signal: passTimeout.signal,
+            numFollowUpQuestions: input.numFollowUpQuestions,
+          })
+          let raw = ''
+          let finishReason: string | undefined
+          async function* capture() {
+            for await (const part of stream.fullStream) {
+              throwIfAborted(passTimeout.signal)
+              if (part.type === 'finish') {
+                finishReason = part.finishReason
+                addTokenUsage(tokenUsage, part.totalUsage)
+              }
+              if (part.type === 'text-delta') raw += part.text
+              yield part
             }
-            if (part.type === 'text-delta') raw += part.text
-            yield part
           }
-        }
-        yield {
-          type: 'extracting',
-          nodeId,
-          passId,
-          learningCount: outcome.learnings.length,
-          pass: {
-            kind: passKind,
-            inputCount: results.length,
-            ...(passKind === 'rewrite' && { rewriteQuery: outcome.query }),
-          },
-        }
-        for await (const event of parseStreamingJson(capture(), finalExtractionSchema, (value) =>
-          Array.isArray(value.learnings),
-        )) {
-          if (event.type === 'reasoning') {
-            yield { type: 'extracting_reasoning', nodeId, passId, passKind, delta: event.delta }
-          } else if (event.type === 'error' || event.type === 'bad-end') {
-            throw new Error(event.type === 'error' ? event.message : structuredOutputError(event))
+          yield {
+            type: 'extracting',
+            nodeId,
+            passId,
+            learningCount: outcome.learnings.length,
+            pass: {
+              kind: passKind,
+              inputCount: results.length,
+            },
           }
+          for await (const event of parseStreamingJson(capture(), finalExtractionSchema, (value) =>
+            Array.isArray(value.learnings),
+          )) {
+            if (event.type === 'reasoning') {
+              yield { type: 'extracting_reasoning', nodeId, passId, passKind, delta: event.delta }
+            } else if (event.type === 'error' || event.type === 'bad-end') {
+              throw new Error(event.type === 'error' ? event.message : structuredOutputError(event))
+            }
+          }
+          throwIfAborted(passTimeout.signal)
+          if (finishReason === 'error' || finishReason === 'content-filter')
+            throw new Error(structuredOutputError({ finishReason }))
+          extraction = finalExtractionSchema.parse(JSON.parse(removeJsonMarkdown(raw)))
+        } catch (passError) {
+          if (passTimeout.timedOut()) {
+            if (extractStartedAt !== undefined) {
+              timings.extractMs += performance.now() - extractStartedAt
+              extractStartedAt = undefined
+            }
+            if (outcome.learnings.length) break
+            outcome.status = 'error'
+            outcome.error = 'Evidence extraction timed out.'
+            yield { type: 'worker_error', nodeId, message: outcome.error }
+            yield finish()
+            return
+          }
+          throw passError
+        } finally {
+          passTimeout.cleanup()
         }
-        throwIfAborted(signal)
-        if (finishReason === 'error' || finishReason === 'content-filter')
-          throw new Error(structuredOutputError({ finishReason }))
-        const extraction = finalExtractionSchema.parse(JSON.parse(removeJsonMarkdown(raw)))
         const checked = assessSearchLearnings(
           extraction.learnings,
           results,
@@ -479,22 +530,9 @@ async function* runEvidenceWorker(
           },
         }
 
-        const rewrite = extraction.rewriteQuery?.trim().slice(0, 500)
-        if (rewrite && normalizeQueryKey(rewrite) !== normalizeQueryKey(outcome.query))
-          rewriteQuery = rewrite
-        goalAnswered = extraction.goalAnswered ?? goalAnswered
-        primarySourceFound = extraction.primarySourceFound ?? primarySourceFound
         if (extraction.readRequests) readRequests = extraction.readRequests
         const repairAnchors = !repaired && checked.anchorFailures.length > 0
-        const missingPrimary = plan?.sourcePreference === 'primary' && primarySourceFound === false
-        const rewriteBeforeReading = attempt === 1 && rewriteQuery && missingPrimary
-        if (
-          !repairAnchors &&
-          !rewriteBeforeReading &&
-          reader.available &&
-          !readAttempted &&
-          readRequests?.length
-        ) {
+        if (!repairAnchors && reader.available && !readAttempted && readRequests?.length) {
           const candidates = new Map<string, ReadRequest>()
           for (const { sourceId, question } of readRequests) {
             const source = results[sourceId]
@@ -552,15 +590,6 @@ async function* runEvidenceWorker(
         }
         break
       }
-      const missingPrimary = plan?.sourcePreference === 'primary' && primarySourceFound === false
-      if (
-        !plan ||
-        attempt === 2 ||
-        !rewriteQuery ||
-        (outcome.learnings.length && !missingPrimary && goalAnswered !== 'none')
-      )
-        break
-      plan = { ...plan, query: rewriteQuery }
     }
     throwIfAborted(signal)
     if (outcome.learnings.length) outcome.status = 'verified'
@@ -576,8 +605,13 @@ async function* runEvidenceWorker(
         outcome.status = 'error'
         outcome.error = timeoutMessage
       }
-      // Read attempts are billable even when the interrupted worker has no verified findings.
-      if (outcome.learnings.length || reader.usedReads()) yield finish()
+      // Preserve discovered sources, timings, verified learnings, and billable reads on timeout or abort.
+      if (
+        outcome.learnings.length ||
+        reader.usedReads() ||
+        (timeoutMessage && (discovered.size || timings.searchMs > 0))
+      )
+        yield finish()
       throw error
     }
     outcome.status = 'error'

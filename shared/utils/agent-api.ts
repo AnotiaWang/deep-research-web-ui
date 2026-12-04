@@ -601,7 +601,10 @@ export type AgentTurnSSEEvent =
       resolvedMode: 'tools' | 'json'
       provider?: ThreadRunMeta['aiProvider']
       model?: string
+      extractorModel?: string
       apiProtocol?: ThreadRunMeta['apiProtocol']
+      reasoningEffort?: ThreadRunMeta['reasoningEffort']
       searchProvider?: ThreadRunMeta['searchProvider']
+      searchLanguage?: string
     }
 export type AgentToolSSEEvent = AgentToolProgressEvent | AgentToolServerError

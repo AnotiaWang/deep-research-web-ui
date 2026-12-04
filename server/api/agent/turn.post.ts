@@ -50,19 +50,26 @@ export default defineEventHandler(async (event) => {
     Number(runtimeConfig.public.agentTurnTimeoutMs),
     {
       async run(write, signal) {
-        const { aiModel, aiProvider, apiProtocol, searchProvider } = publicAgentRunMeta(
-          'server',
-          aiConfig,
-          search.provider,
-        )
+        const {
+          aiModel,
+          extractorModel,
+          aiProvider,
+          apiProtocol,
+          reasoningEffort,
+          searchProvider,
+          searchLanguage,
+        } = publicAgentRunMeta('server', aiConfig, search.provider, request.searchLanguage)
         const writeMeta = (resolvedMode: 'tools' | 'json') =>
           write({
             type: 'meta',
             resolvedMode,
             model: aiModel,
+            ...(extractorModel && { extractorModel }),
             provider: aiProvider,
             apiProtocol,
+            ...(reasoningEffort && { reasoningEffort }),
             searchProvider,
+            ...(searchLanguage && { searchLanguage }),
           })
         writeMeta(resolveOrchestratorMode(aiConfig, request.mode))
         // The same transport used in Client Mode generates the system prompt and workspace context

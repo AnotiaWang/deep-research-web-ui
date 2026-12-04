@@ -53,6 +53,7 @@ export const useConfigStore = defineStore('config', () => {
   const serverConfig = computed(() => ({
     aiProvider: runtimeConfig.public.aiProvider,
     aiModel: runtimeConfig.public.aiModel,
+    aiExtractorModel: runtimeConfig.public.aiExtractorModel,
     aiProtocol: runtimeConfig.public.aiProtocol,
     aiContextSize: runtimeConfig.public.aiContextSize,
     aiMaxOutputTokens: runtimeConfig.public.aiMaxOutputTokens,
@@ -136,6 +137,7 @@ export const useConfigStore = defineStore('config', () => {
         ai: {
           provider: serverConfig.value.aiProvider as any,
           model: serverConfig.value.aiModel,
+          extractorModel: serverConfig.value.aiExtractorModel || undefined,
           protocol: parseAiProtocol(serverConfig.value.aiProtocol),
           contextSize: serverConfig.value.aiContextSize,
           maxOutputTokens: serverConfig.value.aiMaxOutputTokens || undefined,

@@ -85,12 +85,7 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
     /(?:^|-)(?:base|embedding|embed|reranker|rerank|search|realtime|tts|transcribe|distill)(?:-|$)/.test(
       family,
     )
-  const gatewayTools =
-    !incompatibleModel &&
-    (deepSeekChat ||
-      /^(?:claude|gemini|qwen[\d.]*|qwq|glm|kimi|grok|llama\d*|mistral(?:tral)?|mixtral|ministral|codestral|gpt-(?:3\.5-turbo|4o?|5|6|oss)|o[134]|codex)(?:[.-]|$)/.test(
-        family,
-      ))
+  const optimisticTools = Boolean(family) && !incompatibleModel
   const siliconFlowThinking =
     !incompatibleModel &&
     (siliconFlowNumericEffortModels.has(model) ||
@@ -115,7 +110,7 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
           deepSeekV4 || deepSeekEffortModels.has(model)
             ? (['none', 'low', 'high', 'max'] as const)
             : [],
-        supportsNativeTools: !incompatibleModel && deepSeekChat,
+        supportsNativeTools: optimisticTools,
         reasoningReplay,
       }
     case 'siliconflow':
@@ -125,25 +120,25 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
           : siliconFlowNumericEffortModels.has(model)
             ? gpt6OptionalEfforts
             : optionalEfforts,
-        supportsNativeTools: Boolean(family) && !incompatibleModel,
+        supportsNativeTools: optimisticTools,
         reasoningReplay,
       }
     case 'ollama':
       return {
         efforts: /^gpt-oss(:|$)/.test(model) ? commonEfforts : optionalEfforts,
-        supportsNativeTools: Boolean(family) && !incompatibleModel,
+        supportsNativeTools: optimisticTools,
       }
     case '302-ai':
       return {
-        efforts: openAiEfforts ?? (gatewayTools ? gatewayEfforts : []),
-        supportsNativeTools: gatewayTools,
+        efforts: openAiEfforts ?? (optimisticTools ? gatewayEfforts : []),
+        supportsNativeTools: optimisticTools,
         reasoningReplay,
       }
     case 'openrouter':
     case 'requesty':
       return {
         efforts: openAiEfforts ?? gatewayEfforts,
-        supportsNativeTools: gatewayTools,
+        supportsNativeTools: optimisticTools,
         reasoningReplay,
       }
     case 'openai-compatible':
@@ -151,10 +146,38 @@ export function getAiModelSettings(config: Pick<ConfigAi, 'provider' | 'model'>)
       return {
         efforts: openAiEfforts ?? gatewayEfforts,
         useCompletionTokenLimit: !model.includes('/') && Object.hasOwn(gpt6Models, openAiModel),
-        supportsNativeTools: gatewayTools && !/(?:^|\/)ollama\//.test(model),
+        supportsNativeTools: optimisticTools && !/(?:^|\/)ollama\//.test(model),
         reasoningReplay,
       }
     default:
       return { efforts: [], supportsNativeTools: false }
+  }
+}
+
+const lowExtractorEfforts = new Set<AiReasoningEffort>(['none', 'minimal', 'low'])
+
+/** Resolve the model and capped low reasoning effort used by evidence extraction workers. */
+export function resolveExtractorAiConfig(config: ConfigAi): ConfigAi {
+  const model = config.extractorModel?.trim() || config.model
+  const { efforts } = getAiModelSettings({ provider: config.provider, model })
+  let reasoningEffort: AiReasoningEffort | undefined
+  if (efforts.length) {
+    if (
+      config.reasoningEffort &&
+      lowExtractorEfforts.has(config.reasoningEffort) &&
+      efforts.includes(config.reasoningEffort)
+    ) {
+      reasoningEffort = config.reasoningEffort
+    } else {
+      reasoningEffort =
+        efforts.find((effort) => effort === 'low') ??
+        efforts.find((effort) => effort === 'minimal') ??
+        efforts[0]
+    }
+  }
+  return {
+    ...config,
+    model,
+    reasoningEffort,
   }
 }

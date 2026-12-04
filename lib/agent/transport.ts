@@ -47,7 +47,11 @@ import {
   isSupportedAiProvider,
   resolveAiProtocol,
 } from '~~/shared/utils/ai-model'
-import { DEFAULT_AI_MODEL, getAiModelSettings } from '~~/shared/utils/ai-model-settings'
+import {
+  DEFAULT_AI_MODEL,
+  getAiModelSettings,
+  parseAiReasoningEffort,
+} from '~~/shared/utils/ai-model-settings'
 import {
   agentApiLimits,
   reasoningMetadataBytes,
@@ -105,13 +109,22 @@ export function publicAgentRunMeta(
   mode: 'server' | 'client',
   config: ConfigAi,
   searchProvider: ThreadRunMeta['searchProvider'],
+  searchLanguage?: string,
 ): ThreadRunMeta {
+  const extractorModel =
+    config.extractorModel && config.extractorModel !== config.apiKey
+      ? publicAgentModelId(config.extractorModel)
+      : undefined
+  const reasoningEffort = parseAiReasoningEffort(config.reasoningEffort)
   return {
     mode,
     aiProvider: isSupportedAiProvider(config.provider) ? config.provider : undefined,
     aiModel: config.model !== config.apiKey ? publicAgentModelId(config.model) : undefined,
+    ...(extractorModel && { extractorModel }),
     apiProtocol: resolveAiProtocol(config),
+    ...(reasoningEffort && { reasoningEffort }),
     searchProvider: searchProviderSchema.safeParse(searchProvider).data,
+    ...(searchLanguage && { searchLanguage }),
   }
 }
 
@@ -803,6 +816,7 @@ export function createLocalAgentTransport(
           'client',
           dependencies.aiConfig,
           dependencies.webSearchFunction?.provider,
+          req.searchLanguage,
         ),
       )
       return runAgentTurnLocal(

@@ -72,6 +72,7 @@ export function createServerAiConfig(runtimeConfig: RuntimeConfig): ConfigAi {
     apiKey: runtimeConfig.aiApiKey,
     apiBase: runtimeConfig.aiApiBase,
     model: config.aiModel,
+    extractorModel: config.aiExtractorModel?.trim() || undefined,
     contextSize: config.aiContextSize,
     maxOutputTokens: config.aiMaxOutputTokens || undefined,
     reasoningEffort: parseAiReasoningEffort(config.aiReasoningEffort),

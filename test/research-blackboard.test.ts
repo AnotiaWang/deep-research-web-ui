@@ -371,7 +371,7 @@ describe('rounds and search budget', () => {
     )
     assert.deepEqual(board.budget, { maxSearches: 2, usedSearches: 0 })
     assert.ok(first[0])
-    board.recordTaskOutcome({ ...first[0], status: 'error', error: 'Search failed' })
+    board.recordTaskOutcome({ ...first[0], status: 'no_evidence' })
     assert.equal(board.remainingSearches(), 1)
 
     const second = board.planTasks(candidates, 5)
@@ -385,6 +385,21 @@ describe('rounds and search budget', () => {
     assert.deepEqual(board.budget, { maxSearches: 2, usedSearches: 2 })
     assert.deepEqual(board.planTasks(candidates, 5), [])
     assert.deepEqual(board.getValidParentNodeIds(), ['0', '0-0', '0-1'])
+  })
+
+  it('allows retrying a failed or timed-out search while still charging search budget', () => {
+    const board = makeBlackboard({ maxSearches: 2 })
+    const query = searchPlan('Timed out query')
+
+    const first = board.planTasks([query], 1)
+    assert.equal(first.length, 1)
+    board.recordTaskOutcome({ ...first[0]!, status: 'error', error: 'Timed out' })
+    assert.equal(board.remainingSearches(), 1)
+
+    const retry = board.planTasks([query], 1)
+    assert.equal(retry.length, 1)
+    assert.equal(retry[0]?.query, 'Timed out query')
+    assert.equal(retry[0]?.nodeId, '0-1')
   })
 
   it('honors an explicit zero budget or zero requested tasks', () => {

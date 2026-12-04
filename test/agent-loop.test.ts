@@ -1509,3 +1509,54 @@ it('interrupts a streaming report without replacing its committed predecessor', 
       reportCall.parts.some((part) => part.type === 'tool_call' && part.status === 'interrupted'),
   )
 })
+
+it('preserves discovered sources, exposes source previews, and allows retrying after a search timeout', async () => {
+  const discovered = {
+    url: 'https://example.com/off-topic',
+    title: 'Unrelated dealer listing',
+    sourceType: 'search-result' as const,
+  }
+  let attempt = 0
+  const { controller, requests } = setup(
+    makeThread(2, 2),
+    [
+      [complete([search('s1', 'AITO M7 896-line')])],
+      [complete([search('s2', 'AITO M7 896-line')])],
+      [complete([], 'Retried and completed.')],
+    ],
+    async function* (req) {
+      assert.equal(req.toolName, 'research_search')
+      attempt++
+      if (attempt === 1) {
+        yield {
+          type: 'search_complete',
+          nodeId: req.input.nodeId,
+          results: [discovered],
+          limitations: [],
+          retrievedCount: 1,
+        }
+        throw new DOMException('The agent operation timed out.', 'TimeoutError')
+      }
+      yield workerOutcome(req)
+    },
+    undefined,
+    undefined,
+    { searchLanguage: 'en' },
+  )
+  await controller.sendMessage('Start')
+
+  const thread = controller.getThread()
+  assert.equal(thread.status, 'completed')
+  assert.equal(attempt, 2)
+  assert.ok(thread.blackboard.discoveredSources.some(({ url }) => url === discovered.url))
+  const firstCall = thread.messages
+    .find((message) => message.role === 'assistant')
+    ?.parts.find((part) => part.type === 'tool_call' && part.callId === 's1')
+  assert.equal(firstCall?.type, 'tool_call')
+  assert.equal(firstCall.status, 'error')
+  assert.equal(firstCall.progress?.completedCount, undefined)
+  assert.deepEqual(firstCall.outputSummary?.toolResultPayload?.discoveredSources, [discovered])
+  // The second turn received the discovered source in its unread blackboard pool so it could read or pivot.
+  assert.ok(requests[1]?.blackboard.discoveredSources.some(({ url }) => url === discovered.url))
+  assert.equal(requests[1]?.blackboard.executedTasks[0]?.status, 'error')
+})

@@ -50,6 +50,10 @@
       "apiKey": "API 키",
       "apiBase": "API Base URL",
       "model": "모델",
+      "extractorModel": "증거 추출 모델 (선택)",
+      "extractorModelPlaceholder": "기본 모델과 동일",
+      "extractorModelHelp": "검색 결과에서 증거를 추출할 때 사용할 가볍고 빠른 모델입니다. 비워 두면 기본 모델을 낮은 추론 강도로 재사용합니다.",
+      "extractorModelClear": "추출 모델 지우기",
       "protocol": {
         "label": "API 프로토콜",
         "options": {
@@ -112,7 +116,8 @@
       "provider": "웹 검색 제공자",
       "apiKey": "API 키",
       "queryLanguage": "검색어 언어",
-      "queryLanguageHelp": "검색 쿼리의 언어입니다. 다른 언어로 검색 결과를 얻고 싶을 때 유용합니다.\n결론을 작성할 때 AI 모델은 여전히 웹 UI와 동일한 언어를 사용합니다.",
+      "queryLanguageAuto": "자동 (주제에 맞춤)",
+      "queryLanguageHelp": "검색 쿼리에 선호하는 언어입니다. 자동으로 두면 에이전트가 주제에 가장 적합한 출처 언어를 선택합니다.\n결론을 작성할 때 AI 모델은 대화 언어를 따릅니다.",
       "providers": {
         "tavily": {
           "help": "Firecrawl과 비슷하지만 매월 1000회 무료 크레딧을 제공합니다. {0}에서 API 키를 발급받으세요.",

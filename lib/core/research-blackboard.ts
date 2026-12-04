@@ -589,7 +589,8 @@ function buildBlackboard(
     // A worker may encounter an error after verifying evidence in an earlier extraction pass.
     const verifiedLearnings = status === 'no_evidence' ? [] : outcomeLearnings
     const attempt = pendingNodeIds.get(nodeId)
-    if (attempt) seenSearches.add(attempt)
+    // Failed or timed-out searches may be retried, while still consuming search budget.
+    if (attempt && status !== 'error') seenSearches.add(attempt)
     if (action === 'search' || pendingNodeIds.has(nodeId)) usedSearches++
     releasePendingNode(nodeId)
     executedNodeIds.add(nodeId)

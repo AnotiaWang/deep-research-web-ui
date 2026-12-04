@@ -138,10 +138,9 @@ it('recognizes fetch network signatures and prioritizes specific causes', () => 
   assert.equal(getSearchFailureReason(new TypeError('Invalid URL')), undefined)
 })
 
-it('filters excluded domains, repairs invalid quotes once, and freezes filters across a query rewrite', async () => {
+it('filters excluded domains and repairs invalid quotes once without internal query rewrites', async () => {
   const prompts = mockModel(
     extraction([{ ...evidence, quote: 'A paraphrase is not proof.' }]),
-    extraction([{ ...evidence, url: excludedUrl }], { rewriteQuery: 'Focused project query' }),
     extraction([evidence]),
   )
   const requests: Parameters<WebSearchFunction>[1][] = []
@@ -158,19 +157,17 @@ it('filters excluded domains, repairs invalid quotes once, and freezes filters a
       },
     }),
   )
-  assert.equal(requests.length, 2)
-  for (const request of requests) {
-    assert.equal(request?.startDate, '2025-01-01')
-    assert.deepEqual(request?.includeDomains, ['example.com', 'excluded.com'])
-    assert.equal(request?.lang, 'zh')
-  }
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]?.startDate, '2025-01-01')
+  assert.deepEqual(requests[0]?.includeDomains, ['example.com', 'excluded.com'])
+  assert.equal(requests[0]?.lang, 'zh')
   assert.deepEqual(
     events.filter(({ type }) => type === 'searching').map(({ query }) => query),
-    ['Original query', 'Focused project query'],
+    ['Original query'],
   )
   assert.deepEqual(
     events.filter(({ type }) => type === 'extracting_reasoning').map(({ passKind }) => passKind),
-    ['initial', 'repair', 'rewrite'],
+    ['initial', 'repair'],
   )
   const passes = events.filter(({ type }) => type === 'extracting').map(({ pass }) => pass)
   assert.deepEqual(passes[1], {
@@ -180,12 +177,11 @@ it('filters excluded domains, repairs invalid quotes once, and freezes filters a
     assessmentReason: 'unmatched_quotes',
   })
   assert.equal(passes[2]?.kind, 'repair')
-  assert.equal(passes[4]?.rewriteQuery, 'Focused project query')
   assert.deepEqual(
     events
       .filter(({ type }) => type === 'search_complete')
       .map(({ retrievedCount }) => retrievedCount),
-    [1, 1],
+    [1],
   )
   assert.equal(
     prompts.some((prompt) => prompt.includes(excludedUrl)),
@@ -199,7 +195,7 @@ it('filters excluded domains, repairs invalid quotes once, and freezes filters a
     assert.equal(done.outcome.learnings[0]?.evidence?.excerpt, snippet)
     assert.equal(done.outcome.discoveredSources.length, 1)
     assert.equal(done.outcome.extractedSourceHashes[url]?.length, 1)
-    assert.deepEqual(done.outcome.tokenUsage, { inputTokens: 30, outputTokens: 3, totalTokens: 33 })
+    assert.deepEqual(done.outcome.tokenUsage, { inputTokens: 20, outputTokens: 2, totalTokens: 22 })
   }
 })
 
@@ -234,74 +230,94 @@ it('cleans and ranks provider results before publishing them or assigning extrac
   )
 })
 
-it('rewrites for missing primary evidence even after verifying a finding, and saves reading for the new SERP', async () => {
-  const officialUrl = 'https://example.com/docs'
+it('hands query rewrites back to the lead agent instead of running a hidden second search', async () => {
   const prompts = mockModel(
-    extraction([evidence, { ...evidence, learning: '42% of projects were complete.' }], {
-      primarySourceFound: false,
-      rewriteQuery: ' Official project results ',
-      readRequests: [{ sourceId: 0, question: 'What is the source?' }],
-    }),
-    extraction([]),
     extraction([], {
-      primarySourceFound: true,
-      relevantUrls: [officialUrl],
-      readRequests: [{ sourceId: 0, question: 'How many pilots?' }],
-    }),
-    extraction([{ url: officialUrl, learning: 'Five pilots.', quote: fullPage }], {
-      relevantUrls: [officialUrl],
+      goalAnswered: 'none',
+      primarySourceFound: false,
+      rewriteQuery: 'Focused project query',
+      followUpQuestions: ['Search in Chinese for official specs'],
     }),
   )
-  const reads: string[] = []
   const events = await collect(
     runSearchWorker(
       { ...input, plan: { ...input.plan, sourcePreference: 'primary' } },
       {
         ...deps,
-        webSearchFunction: async (query) =>
-          query === input.plan.query
-            ? [{ url, content: snippet }]
-            : [{ url: officialUrl, content: 'Official public results.' }],
-        readSource: async (url) => {
-          reads.push(url)
-          return { url, content: fullPage }
-        },
+        webSearchFunction: async () => [{ url, title: 'Third-party article', content: snippet }],
       },
     ),
   )
-  assert.deepEqual(
-    events.filter(({ type }) => type === 'searching').map(({ query }) => query),
-    [input.plan.query, 'Official project results'],
-  )
-  assert.deepEqual(reads, [officialUrl])
-  assert.equal(prompts.length, 4)
-  assert.equal(events.find(({ type }) => type === 'worker_complete')?.outcome.learnings.length, 2)
+  assert.equal(events.filter(({ type }) => type === 'searching').length, 1)
+  assert.equal(prompts.length, 1)
+  const done = events.find(({ type }) => type === 'worker_complete')
+  assert.equal(done?.outcome.status, 'no_evidence')
+  assert.equal(done?.outcome.discoveredSources.length, 1)
+  assert.deepEqual(done?.outcome.followUpQuestions, ['Search in Chinese for official specs'])
 })
 
-it('rewrites an unanswered goal despite verified exclusions and rejects an equivalent rewrite', async () => {
-  for (const [rewriteQuery, searches] of [
-    ['Focused project query', 2],
-    ['  ORIGINAL   QUERY ', 1],
-  ] as const) {
-    const prompts = mockModel(
-      extraction([{ ...evidence, learning: 'The report is about completed projects.' }], {
-        goalAnswered: 'none',
-        rewriteQuery,
-      }),
-      extraction([evidence], {
-        goalAnswered: 'none',
-        rewriteQuery: 'Never attempt a third search',
-      }),
-    )
-    const events = await collect(
-      runSearchWorker(input, {
-        ...deps,
-        webSearchFunction: async () => [{ url, content: snippet }],
-      }),
-    )
-    assert.equal(events.filter(({ type }) => type === 'searching').length, searches)
-    assert.equal(prompts.length, searches)
-  }
+it('stops a stalled extraction pass on the soft pass deadline while preserving discovered sources', async () => {
+  globals.getLanguageModel = () =>
+    new MockLanguageModelV3({
+      async doStream({ abortSignal }) {
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              abortSignal?.addEventListener(
+                'abort',
+                () => controller.error(abortSignal.reason ?? new Error('aborted')),
+                { once: true },
+              )
+            },
+          }),
+        }
+      },
+    })
+  const events = await collect(
+    runSearchWorker(input, {
+      ...deps,
+      extractionPassTimeoutMs: 25,
+      webSearchFunction: async () => [{ url, title: 'Discovered title', content: snippet }],
+    }),
+  )
+  const failed = events.find(({ type }) => type === 'worker_error')
+  const done = events.find(({ type }) => type === 'worker_complete')
+  assert.equal(failed?.message, 'Evidence extraction timed out.')
+  assert.equal(done?.outcome.status, 'error')
+  assert.equal(done?.outcome.error, 'Evidence extraction timed out.')
+  assert.deepEqual(
+    done?.outcome.discoveredSources.map(({ url, title }) => ({ url, title })),
+    [{ url, title: 'Discovered title' }],
+  )
+  assert.ok(done?.outcome.timings && (done.outcome.timings.extractMs ?? 0) > 0)
+})
+
+it('emits discovered sources and timings when the outer tool deadline fires during search extraction', async () => {
+  mockModel(extraction([]))
+  const controller = new AbortController()
+  const timeout = new DOMException('Worker deadline exceeded.', 'TimeoutError')
+  const events: AgentToolProgressEvent[] = []
+  const worker = runSearchWorker(input, {
+    ...deps,
+    signal: controller.signal,
+    webSearchFunction: async () => [{ url, title: 'Search result', content: snippet }],
+  })
+  await assert.rejects(async () => {
+    for await (const event of worker) {
+      events.push(event)
+      if (event.type === 'extracting') controller.abort(timeout)
+    }
+  }, timeout)
+
+  const done = events.at(-1)
+  assert.equal(done?.type, 'worker_complete')
+  assert.equal(done.outcome.status, 'error')
+  assert.equal(done.outcome.error, 'The agent tool timed out.')
+  assert.deepEqual(
+    done.outcome.discoveredSources.map(({ url, title }) => ({ url, title })),
+    [{ url, title: 'Search result' }],
+  )
+  assert.ok(done.outcome.timings && (done.outcome.timings.extractMs ?? 0) >= 0)
 })
 
 it('extracts only freshly read pages while retaining both passes and billable URLs', async () => {

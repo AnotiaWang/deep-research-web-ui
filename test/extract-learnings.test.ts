@@ -5,6 +5,8 @@ import {
   searchResultTypeSchema,
   validateDiscoveredLinks,
 } from '../lib/core/extract-learnings.ts'
+import type { ConfigAi } from '../shared/types/config.ts'
+import { resolveExtractorAiConfig } from '../shared/utils/ai-model-settings.ts'
 import {
   MockLanguageModelV3,
   modelFinish,
@@ -21,7 +23,9 @@ const input = {
   aiConfig: { provider: 'openai-compatible', model: 'test' },
 } satisfies Parameters<typeof processSearchResult>[0]
 
-const globals = globalThis as typeof globalThis & { getLanguageModel?: () => MockLanguageModelV3 }
+const globals = globalThis as typeof globalThis & {
+  getLanguageModel?: (config: ConfigAi) => MockLanguageModelV3
+}
 const originalModel = globals.getLanguageModel
 afterEach(() => {
   globals.getLanguageModel = originalModel
@@ -41,22 +45,90 @@ async function getPrompt(overrides: Partial<Parameters<typeof processSearchResul
 }
 
 describe('processSearchResult', () => {
-  it('requires one quote to support each key claim and asks for rewrite signals', async () => {
-    const prompt = await getPrompt({
+  it('requires one concise quote per claim, omits rewriteQuery, and resolves extractor model/effort', async () => {
+    let seenConfig: ConfigAi | undefined
+    globals.getLanguageModel = (config) => {
+      seenConfig = config
+      return new MockLanguageModelV3({
+        async doStream({ prompt }) {
+          captured = JSON.stringify(prompt)
+          return modelStream([
+            ...modelText('{"learnings":[],"followUpQuestions":[]}'),
+            modelFinish(),
+          ])
+        },
+      })
+    }
+    let captured = ''
+    await processSearchResult({
+      ...input,
+      aiConfig: {
+        provider: 'openai-compatible',
+        model: 'gpt-6-astra',
+        reasoningEffort: 'high',
+      },
       searchPlan: {
         query: input.query,
         researchGoal: input.researchGoal,
         sourcePreference: 'primary',
       },
+    }).consumeStream()
+    assert.equal(seenConfig?.model, 'gpt-6-astra')
+    assert.equal(seenConfig?.reasoningEffort, 'low')
+    assert.match(captured, /Every core claim, key number, CVE ID, and version/)
+    assert.match(captured, /do not splice passages/)
+    assert.match(captured, /Be decisive and concise/)
+    assert.match(captured, /Do not use training knowledge to correct or contradict/)
+    assert.match(
+      captured,
+      /Put unresolved contradictions or unsupported claims in followUpQuestions/,
+    )
+    assert.match(captured, /Ruling out a candidate .* partial or none/)
+    assert.match(captured, /primarySourceFound/)
+    assert.doesNotMatch(captured, /rewriteQuery/)
+    assert.doesNotMatch(captured, /Previously extracted learnings/)
+  })
+
+  it('caps reasoning effort for extraction and honors an optional extractorModel', () => {
+    assert.equal(
+      resolveExtractorAiConfig({
+        provider: 'openai-compatible',
+        model: 'gpt-6-astra',
+        reasoningEffort: 'xhigh',
+      }).reasoningEffort,
+      'low',
+    )
+    assert.equal(
+      resolveExtractorAiConfig({
+        provider: 'openai-compatible',
+        model: 'gpt-6-luna',
+      }).reasoningEffort,
+      'low',
+    )
+    assert.equal(
+      resolveExtractorAiConfig({
+        provider: 'openai-compatible',
+        model: 'gpt-6-luna',
+        reasoningEffort: 'none',
+      }).reasoningEffort,
+      'none',
+    )
+    assert.equal(
+      resolveExtractorAiConfig({
+        provider: 'openai-compatible',
+        model: 'gpt-5',
+        reasoningEffort: 'minimal',
+      }).reasoningEffort,
+      'minimal',
+    )
+    const custom = resolveExtractorAiConfig({
+      provider: 'openai-compatible',
+      model: 'gpt-6-astra',
+      extractorModel: ' gpt-4o-mini ',
+      reasoningEffort: 'high',
     })
-    assert.match(prompt, /Every core claim, key number, CVE ID, and version/)
-    assert.match(prompt, /Never stitch passages together/)
-    assert.match(prompt, /Do not use training knowledge to correct or contradict/)
-    assert.match(prompt, /Put unresolved contradictions or unsupported claims in followUpQuestions/)
-    assert.match(prompt, /Ruling out a candidate .* partial or none/)
-    assert.match(prompt, /primarySourceFound/)
-    assert.match(prompt, /propose ONE useful query even when some learnings are supported/)
-    assert.doesNotMatch(prompt, /Previously extracted learnings/)
+    assert.equal(custom.model, 'gpt-4o-mini')
+    assert.equal(custom.reasoningEffort, undefined)
   })
 
   it('keeps URL-scoped prior summaries as deduplication context during read and repair', async () => {

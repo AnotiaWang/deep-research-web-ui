@@ -50,6 +50,10 @@
       "apiKey": "API sleutel",
       "apiBase": "API Basis-URL",
       "model": "Model",
+      "extractorModel": "Extractiemodel (optioneel)",
+      "extractorModelPlaceholder": "Zelfde als hoofdmodel",
+      "extractorModelHelp": "Optioneel lichter/sneller model voor bewijs-extractie. Laat leeg om het hoofdmodel met lage redeneerintensiteit te hergebruiken.",
+      "extractorModelClear": "Extractiemodel wissen",
       "protocol": {
         "label": "API-protocol",
         "options": {
@@ -112,7 +116,8 @@
       "provider": "Zoekmachine provider",
       "apiKey": "API-sleutel",
       "queryLanguage": "Zoekopdracht taal",
-      "queryLanguageHelp": "De taal van de zoekopdracht. Handig als u zoekresultaten in een andere taal wilt krijgen.\nBij het schrijven van conclusies gebruikt het AI-model nog steeds dezelfde taal als de web-UI.",
+      "queryLanguageAuto": "Automatisch (op onderwerp)",
+      "queryLanguageHelp": "Voorkeurstaal voor zoekopdrachten. Laat op Automatisch staan zodat de agent de beste brontaal bij het onderwerp kiest.\nBij het schrijven van conclusies volgt het AI-model de taal van het gesprek.",
       "providers": {
         "tavily": {
           "help": "Vergelijkbaar met Firecrawl, maar biedt 1000 gratis credits / maand. Krijg één API-sleutel bij {0}.",

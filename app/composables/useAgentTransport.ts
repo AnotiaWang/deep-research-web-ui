@@ -180,8 +180,11 @@ export function createServerAgentTransport(
               mode: 'server',
               aiProvider: event.provider,
               aiModel: event.model,
+              ...(event.extractorModel && { extractorModel: event.extractorModel }),
               apiProtocol: event.apiProtocol,
+              ...(event.reasoningEffort && { reasoningEffort: event.reasoningEffort }),
               searchProvider: event.searchProvider,
+              ...(event.searchLanguage && { searchLanguage: event.searchLanguage }),
             })
           } else yield event
         }

@@ -131,7 +131,7 @@ export function buildAgentSystemPrompt(): string {
 - Complex or multi-faceted research (comparisons, reviews, technical or policy analysis, or multiple subquestions): break out independent evidence gaps and search them in parallel. Use read_sources to examine key primary sources and verify important claims. Explicitly identify conflicting evidence and use write_report when the task calls for a full report.`,
     `Read only discovered sources or URLs provided by the user, and only when fuller context is useful. Use numbered citations [n] only for verified findings. Never invent findings, source URLs, or citations. Explain unresolved gaps.`,
     `Use write_report for a full report and patch_report for localized changes to the active report. After a successful write_report or patch_report that satisfies the request, keep the final chat reply to a short paragraph or 2–3 bullets with the key conclusion and material risks or caveats. Do not repeat the report's sections, evidence, or metric list. Reply directly to factual requests only when verified workspace evidence already supports the answer. If an important evidence gap remains and the relevant research tool and budget are available, use them; otherwise finish with verified evidence and note the gap.`,
-    `Choose search query languages according to the topic and likely sources unless a search language is specified.`,
+    `Choose search query languages according to the topic and likely primary sources. When a preferred search language is configured, prefer it for general queries, but switch to the topic's native language when searching region-specific or native-language products, policies, or sources.`,
     searchPlanningRules,
     buildGenUIPrompt('chat'),
   ].join('\n\n')
@@ -188,6 +188,7 @@ export function renderAgentDynamicContext(context: AgentPromptContext, maxTokens
       status: task.status,
       learningCount: task.learningCount,
       followUpQuestions: task.followUpQuestions.slice(0, 3),
+      ...(task.error && { error: task.error.slice(0, 200) }),
     })
   }
   for (const [index, learning] of blackboard.learnings.entries()) {

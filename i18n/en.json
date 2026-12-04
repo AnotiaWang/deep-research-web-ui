@@ -50,6 +50,10 @@
       "apiKey": "API Key",
       "apiBase": "API Base URL",
       "model": "Model",
+      "extractorModel": "Extractor Model (Optional)",
+      "extractorModelPlaceholder": "Same as primary model",
+      "extractorModelHelp": "Optional lighter/faster model used for evidence extraction. Leave empty to reuse the primary model with low reasoning effort.",
+      "extractorModelClear": "Clear extractor model",
       "protocol": {
         "label": "API protocol",
         "options": {
@@ -112,7 +116,8 @@
       "provider": "Web Search Provider",
       "apiKey": "API Key",
       "queryLanguage": "Query Language",
-      "queryLanguageHelp": "The language of the search query. Useful if you want to get search results in a different language.\nWhen writing conclusions, the AI model will still use the language same as the web UI.",
+      "queryLanguageAuto": "Auto (match topic)",
+      "queryLanguageHelp": "Preferred language for search queries. Leave on Auto to let the agent match the topic's best source language.\nWhen writing conclusions, the AI model will still match the conversation language.",
       "providers": {
         "tavily": {
           "help": "Similar to Firecrawl, but provides 1000 free credits / month. Get one API key at {0}.",

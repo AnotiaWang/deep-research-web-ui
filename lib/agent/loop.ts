@@ -46,6 +46,7 @@ import type { ConfigWebSearchProvider } from '~~/shared/types/config'
 import type { ExtractionReasoningPass } from '~~/shared/types/research-session'
 import { isAbortError, isTimeoutError, throwIfAborted } from '~~/shared/utils/abort'
 import { isSupportedAiProvider } from '~~/shared/utils/ai-model'
+import { parseAiReasoningEffort } from '~~/shared/utils/ai-model-settings'
 import {
   agentApiLimits,
   searchLanguageSchema,
@@ -488,6 +489,11 @@ export function createAgentLoop(
             : (thread.settings.orchestratorMode ?? 'auto'),
         signal,
         onRunMeta(meta) {
+          const extractorModel = publicAgentModelId(meta.extractorModel)
+          const reasoningEffort = parseAiReasoningEffort(meta.reasoningEffort)
+          const effectiveSearchLanguage = searchLanguageSchema.safeParse(
+            meta.searchLanguage ?? searchLanguage,
+          ).data
           thread.runMeta = {
             mode: meta.mode === 'server' || meta.mode === 'client' ? meta.mode : options.mode,
             aiProvider:
@@ -495,11 +501,14 @@ export function createAgentLoop(
                 ? meta.aiProvider
                 : undefined,
             aiModel: publicAgentModelId(meta.aiModel),
+            ...(extractorModel && { extractorModel }),
             apiProtocol:
               meta.apiProtocol === 'responses' || meta.apiProtocol === 'chat-completions'
                 ? meta.apiProtocol
                 : undefined,
+            ...(reasoningEffort && { reasoningEffort }),
             searchProvider: searchProviderSchema.safeParse(meta.searchProvider).data,
+            ...(effectiveSearchLanguage && { searchLanguage: effectiveSearchLanguage }),
             transportFallbackReason: thread.runMeta?.transportFallbackReason,
             tokenUsage: thread.runMeta?.tokenUsage,
           }
@@ -961,6 +970,8 @@ export function createAgentLoop(
           node.searchPlan = outcome.plan ?? node.searchPlan
           node.searchFailureReason = outcome.searchFailureReason
           node.error = outcome.error ?? node.error
+        } else if (node.discoveredSources?.length) {
+          blackboard.recordDiscoveredSources(node.id, node.discoveredSources)
         }
         delete node.workerVerifiedCount
         const wasAborted = aborted.has(job) || (signal.aborted && !outcome)
@@ -968,11 +979,13 @@ export function createAgentLoop(
           node.status = 'interrupted'
           blackboard.releasePendingNode(node.id)
         } else {
-          for (const attempt of outcome?.attemptedSearches ?? [])
-            blackboard.recordAttemptedSearch(attempt)
           const previousCount = blackboard.getLearnings().length
           const status =
             !outcome?.learnings.length && node.error ? 'error' : (outcome?.status ?? 'error')
+          if (status !== 'error') {
+            for (const attempt of outcome?.attemptedSearches ?? [])
+              blackboard.recordAttemptedSearch(attempt)
+          }
           node.error ??= !outcome ? 'No completed worker outcome was received.' : undefined
           const learnings = blackboard.recordTaskOutcome({
             ...outcome,
@@ -989,7 +1002,9 @@ export function createAgentLoop(
           node.status = status === 'verified' ? 'completed' : status
         }
         if (node.completedAtMs === undefined) node.updatedAt = now()
-        if (part.progress) part.progress.completedCount = (part.progress.completedCount ?? 0) + 1
+        if (part.progress && (node.status === 'completed' || node.status === 'no_evidence')) {
+          part.progress.completedCount = (part.progress.completedCount ?? 0) + 1
+        }
         pendingJobs.delete(job)
       }
     } finally {
@@ -1017,6 +1032,21 @@ export function createAgentLoop(
         : counts.verifiedLearningCount
           ? 'Verified evidence added.'
           : (error ?? 'No new verified evidence.')
+      const seenPreviewUrls = new Set<string>()
+      const discoveredSources = related
+        .flatMap(({ node }) => node.discoveredSources ?? [])
+        .filter(({ url }) => {
+          if (seenPreviewUrls.has(url)) return false
+          seenPreviewUrls.add(url)
+          return true
+        })
+        .slice(0, 8)
+        .map(({ url, title, publishedAt, sourceType }) => ({
+          url,
+          ...(title && { title: title.slice(0, 160) }),
+          ...(publishedAt && { publishedAt }),
+          ...(sourceType && { sourceType }),
+        }))
       setToolResult(
         part,
         interrupted
@@ -1031,6 +1061,7 @@ export function createAgentLoop(
         {
           ...(interrupted && { preservedLearningCount: counts.verifiedLearningCount }),
           ...(part.toolName === 'read_sources' && { skipped: skippedReads.get(part) ?? [] }),
+          ...(discoveredSources.length && { discoveredSources }),
           nodes: related.map(({ node }) => ({
             id: node.id,
             status: node.status,

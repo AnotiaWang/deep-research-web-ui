@@ -50,6 +50,10 @@
       "apiKey": "API 密钥",
       "apiBase": "API Base URL",
       "model": "模型名称",
+      "extractorModel": "证据提取模型（可选）",
+      "extractorModelPlaceholder": "留空则复用主模型",
+      "extractorModelHelp": "可选的更轻量/快速模型，用于搜索结果证据提取。留空时复用主模型并自动限制为低推理强度。",
+      "extractorModelClear": "清除证据提取模型",
       "protocol": {
         "label": "API 协议",
         "options": {
@@ -112,7 +116,8 @@
       "provider": "联网搜索服务",
       "apiKey": "API 密钥",
       "queryLanguage": "使用语言",
-      "queryLanguageHelp": "修改搜索词的语言。如果你想获取不同的搜索结果（比如查询高质量的英文资料），可以在这里修改。\nAI 模型在总结的时候仍然会使用当前网页的语言。",
+      "queryLanguageAuto": "自动（按主题选择）",
+      "queryLanguageHelp": "搜索词的偏好语言。保持「自动」时由 Agent 按主题自动匹配最合适的信源语言；若需优先获取特定语言资料可在此指定。\nAI 模型在总结时仍会跟随对话语言。",
       "providers": {
         "firecrawl": {
           "help": "如果你使用的是官方服务，请在 {0} 获取 API key。"

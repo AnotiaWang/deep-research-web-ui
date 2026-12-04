@@ -224,11 +224,13 @@ it('tries native tools for compatible chat families while preserving explicit mo
     'openai/gpt-4o-mini',
     'gpt-6.1-terra',
     'openai/o3-mini',
+    'custom-model',
+    'my-gateway/private-alias',
+    'minimax/minimax-m2',
   ]) {
     assert.equal(resolveOrchestratorMode({ provider: 'openai-compatible', model }), 'tools', model)
   }
   for (const model of [
-    'custom-model',
     'gpt-3.5-turbo-instruct',
     'openai/o1-preview',
     'ollama/qwen3:8b',
