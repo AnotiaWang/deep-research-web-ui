@@ -197,7 +197,7 @@ export function buildSearchFilters(provider: ConfigWebSearchProvider, options: W
     const { exa, limitations } = buildExaFilters(options)
     return { google: {}, firecrawl: {}, tavily: {}, exa, limitations }
   }
-  if (provider === 'youcom' || provider === 'parallel')
+  if (provider === 'youcom' || provider === 'parallel' || provider === 'webrouter')
     return {
       // This adapter does not apply native filters. A mixed web/news
       // response does not enforce the caller's news intent.
@@ -576,6 +576,8 @@ export async function searchWeb(
       return searchWithYoucom(config, query, options)
     case 'parallel':
       throw new Error('Parallel Search MCP requires Server Mode (NUXT_PUBLIC_SERVER_MODE=true).')
+    case 'webrouter':
+      throw new Error('WebRouter requires Server Mode (NUXT_PUBLIC_SERVER_MODE=true).')
     case 'serply':
       return searchWithSerply(config, query, options)
     case 'keenable':

@@ -219,6 +219,13 @@
             _help: t('settings.webSearch.providers.exa.help'),
             link: 'https://dashboard.exa.ai/api-keys',
           },
+          {
+            label: 'WebRouter',
+            value: 'webrouter' as const,
+            help: 'settings.webSearch.providers.webrouter.help',
+            _help: t('settings.webSearch.providers.webrouter.help'),
+            link: 'https://docs.webrouter.net/mcp-server',
+          },
         ]
       : []),
     {
@@ -816,7 +823,9 @@
                 :required="
                   config.webSearch.provider === 'exa' ||
                   (!config.webSearch.apiBase &&
-                    !['youcom', 'parallel', 'keenable'].includes(config.webSearch.provider))
+                    !['youcom', 'parallel', 'keenable', 'webrouter'].includes(
+                      config.webSearch.provider,
+                    ))
                 "
               >
                 <PasswordInput

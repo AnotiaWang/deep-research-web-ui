@@ -31,6 +31,7 @@ export const searchProviderSchema = z.enum([
   'serply',
   'keenable',
   'exa',
+  'webrouter',
 ] as const satisfies readonly ConfigWebSearchProvider[])
 
 export const SERVER_TOOL_NAMES = [

@@ -23,6 +23,7 @@ import { parseAiProtocol } from '~~/shared/utils/ai-model'
 import { parseAiReasoningEffort, parseAiTemperature } from '~~/shared/utils/ai-model-settings'
 import { getApiKeyPool } from '~~/server/utils/api-key-pool'
 import { createParallelWebSearch, PARALLEL_SEARCH_ENDPOINT } from '~~/server/utils/parallel-search'
+import { createWebRouterWebSearch, resolveWebRouterMcpUrl } from '~~/server/utils/webrouter-search'
 import {
   getServerProxyFetch,
   isAxiosCompatibleProxy,
@@ -200,15 +201,21 @@ export function createServerWebSearch(runtimeConfig: RuntimeConfig) {
   const raw =
     provider === 'parallel'
       ? createParallelWebSearch({ fetch: proxyFetch })
-      : createStandardWebSearch({
-          provider,
-          apiBase: runtimeConfig.webSearchApiBase,
-          apiKey: runtimeConfig.webSearchApiKey,
-          googlePseId: config.googlePseId,
-          tavilyAdvancedSearch: config.tavilyAdvancedSearch,
-          tavilySearchTopic: config.tavilySearchTopic as WebSearchConfig['tavilySearchTopic'],
-          fetch: proxyFetch,
-        })
+      : provider === 'webrouter'
+        ? createWebRouterWebSearch({
+            apiBase: runtimeConfig.webSearchApiBase,
+            apiKey: runtimeConfig.webSearchApiKey,
+            fetch: proxyFetch,
+          })
+        : createStandardWebSearch({
+            provider,
+            apiBase: runtimeConfig.webSearchApiBase,
+            apiKey: runtimeConfig.webSearchApiKey,
+            googlePseId: config.googlePseId,
+            tavilyAdvancedSearch: config.tavilyAdvancedSearch,
+            tavilySearchTopic: config.tavilySearchTopic as WebSearchConfig['tavilySearchTopic'],
+            fetch: proxyFetch,
+          })
   const limit = getServerWebSearchLimiter(
     provider,
     runtimeConfig.webSearchApiBase,
@@ -216,8 +223,10 @@ export function createServerWebSearch(runtimeConfig: RuntimeConfig) {
   )
   const axiosRead = provider === 'tavily' || provider === 'firecrawl'
   const endpoint =
-    fixedReadEndpoints[provider] ??
-    resolveWebSearchApiBase(provider, runtimeConfig.webSearchApiBase)
+    provider === 'webrouter'
+      ? resolveWebRouterMcpUrl(runtimeConfig.webSearchApiBase)
+      : (fixedReadEndpoints[provider] ??
+        resolveWebSearchApiBase(provider, runtimeConfig.webSearchApiBase))
   const endpointHostname = endpoint && URL.parse(endpoint)?.hostname
   const resolvedProxy = proxyFetch && raw.readSource ? resolveProxyConfig(proxyEnv) : null
   const readProxy =

@@ -99,7 +99,7 @@ For a backend-free deployment, run `pnpm generate` and publish `.output/public`.
 | Type | Supported providers |
 | --- | --- |
 | AI | OpenAI-compatible endpoints (`openai-compatible`), including [ApiSmart](https://www.apismart.ai) via a custom API base; SiliconFlow (`siliconflow`), 302.AI (`302-ai`), DeepSeek (`deepseek`), OpenRouter (`openrouter`), Requesty (`requesty`), Ollama (`ollama`), and LiteLLM (`litellm`). |
-| Web search | Tavily (`tavily`, 1,000 free credits/month), [Firecrawl](https://firecrawl.dev) (`firecrawl`, cloud or self-hosted), fastCRW (`crw`, cloud or self-hosted), Google PSE (`google-pse`), You.com (`youcom`, optional key), [Serply](https://serply.io) (`serply`), Parallel (`parallel`, free and keyless, Server Mode only), [Keenable](https://keenable.ai) (`keenable`, keyless or keyed), and [Exa](https://exa.ai) (`exa`, Server Mode only). |
+| Web search | Tavily (`tavily`, 1,000 free credits/month), [Firecrawl](https://firecrawl.dev) (`firecrawl`, cloud or self-hosted), fastCRW (`crw`, cloud or self-hosted), Google PSE (`google-pse`), You.com (`youcom`, optional key), [Serply](https://serply.io) (`serply`), Parallel (`parallel`, free and keyless, Server Mode only), [Keenable](https://keenable.ai) (`keenable`, keyless or keyed), [Exa](https://exa.ai) (`exa`, Server Mode only), and [WebRouter](https://github.com/Nimbleway/webrouter) (`webrouter`, keyless or keyed, Server Mode only). |
 
 ### Provider setup and limits
 
@@ -169,6 +169,29 @@ Public Server Mode deployments share one outbound IP, so users share the anonymo
 Search excerpts retain their URLs, titles and publication dates. The app can also request full source pages when excerpts are insufficient. News, time, domain and language filters are unsupported and appear through the app's existing limitation notices. The result count is capped locally. Service errors are surfaced without switching providers.
 
 Parallel is available only in Server Mode, including follow-ups. Static deployments and the Client Mode provider picker do not support it because browsers cannot reliably send the project User-Agent. Server requests honor the [outbound proxy settings](#outbound-proxy-server-mode-only).
+
+### WebRouter (Server Mode only)
+
+[WebRouter](https://github.com/Nimbleway/webrouter) is an open-source Python library that routes search and page reading to a backend it holds a key for, and works with no keys through its keyless backends. DeepFolio connects to a WebRouter MCP server you run, over Streamable HTTP. Start one next to DeepFolio (requires [uv](https://docs.astral.sh/uv/)):
+
+```bash
+uvx --from "webrouter[mcp]" web-router-mcp --transport http
+```
+
+Then set these variables in your server deployment:
+
+```bash
+NUXT_PUBLIC_SERVER_MODE=true
+NUXT_PUBLIC_WEB_SEARCH_PROVIDER=webrouter
+# Optional; this is the default
+NUXT_WEB_SEARCH_API_BASE=http://127.0.0.1:8000/mcp
+```
+
+The server binds to `127.0.0.1:8000` by default. To reach it from another host or container, start it with `--host 0.0.0.0` and a token in `WEB_ROUTER_MCP_TOKEN` (it refuses to listen beyond loopback without one), then set `NUXT_WEB_SEARCH_API_BASE` to its URL and `NUXT_WEB_SEARCH_API_KEY` to the same token.
+
+Keys stay on the WebRouter server: with none, searches and page reads go to its keyless backends; provider keys in that server's environment (for example `TAVILY_API_KEY` or `EXA_API_KEY`) are used and billed by those providers instead. Searches send queries to the backend that serves them, and page reading sends source URLs. See the [WebRouter documentation](https://docs.webrouter.net/mcp-server) for the server's options.
+
+Search results keep their URLs, titles and snippets, and the app can read full source pages on demand. News, time, domain and language filters are unsupported and appear through the app's existing limitation notices. The result count is capped locally. Server requests honor the [outbound proxy settings](#outbound-proxy-server-mode-only); the default `NUXT_NO_PROXY` keeps a loopback WebRouter server direct.
 
 ## Environment variables
 
