@@ -163,6 +163,7 @@ export async function testSearchConnection(
       )
     case 'exa':
     case 'parallel':
+    case 'webrouter':
       return fail('unsupported')
   }
 }

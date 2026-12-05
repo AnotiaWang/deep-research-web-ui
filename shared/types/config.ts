@@ -18,6 +18,7 @@ export type ConfigWebSearchProvider =
   | 'serply'
   | 'keenable'
   | 'exa'
+  | 'webrouter'
 
 export type AiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 

@@ -99,7 +99,7 @@ docker run -p 3000:3000 --name deepfolio -d deepfolio
 | 类型 | 支持的服务商 |
 | --- | --- |
 | AI | OpenAI 兼容端点（`openai-compatible`，包括通过自定义 API 地址接入的 [ApiSmart](https://www.apismart.ai)）、SiliconFlow（`siliconflow`）、302.AI（`302-ai`）、DeepSeek（`deepseek`）、OpenRouter（`openrouter`）、Requesty（`requesty`）、Ollama（`ollama`）、LiteLLM（`litellm`）。 |
-| 联网搜索 | Tavily（`tavily`，每月 1,000 免费积分）、[Firecrawl](https://firecrawl.dev)（`firecrawl`，云服务或自托管）、fastCRW（`crw`，云服务或自托管）、Google PSE（`google-pse`）、You.com（`youcom`，免密钥可用）、[Serply](https://serply.io)（`serply`）、Parallel（`parallel`，免费免密钥，仅服务端模式）、[Keenable](https://keenable.ai)（`keenable`，可免密钥使用）、[Exa](https://exa.ai)（`exa`，仅服务端模式）。 |
+| 联网搜索 | Tavily（`tavily`，每月 1,000 免费积分）、[Firecrawl](https://firecrawl.dev)（`firecrawl`，云服务或自托管）、fastCRW（`crw`，云服务或自托管）、Google PSE（`google-pse`）、You.com（`youcom`，免密钥可用）、[Serply](https://serply.io)（`serply`）、Parallel（`parallel`，免费免密钥，仅服务端模式）、[Keenable](https://keenable.ai)（`keenable`，可免密钥使用）、[Exa](https://exa.ai)（`exa`，仅服务端模式）、[WebRouter](https://github.com/Nimbleway/webrouter)（`webrouter`，可免密钥使用，仅服务端模式）。 |
 
 ### 服务配置与限制
 
@@ -169,6 +169,29 @@ AI 服务商仍需按原有方式配置。Parallel 搜索无需 Parallel 账户�
 搜索摘录保留 URL、标题和发布日期。摘录不足时，应用可按需读取完整来源页面。新闻、时间、域名和语言过滤不受支持，应用会通过现有提示显示这些限制；结果数量在本地限制。服务错误会直接显示，不会自动切换服务商。
 
 Parallel 仅支持服务端模式，包括后续研究。由于浏览器无法可靠设置项目的 User-Agent，静态部署和客户端服务商选择器不提供此选项。服务端请求遵循[出站代理设置](#出站代理仅服务端模式)。
+
+### WebRouter（仅服务端模式）
+
+[WebRouter](https://github.com/Nimbleway/webrouter) 是一个开源 Python 库，会把搜索和页面读取路由到它持有密钥的后端；没有任何密钥时也能通过免密钥后端工作。DeepFolio 通过 Streamable HTTP 连接你自行运行的 WebRouter MCP 服务器。在 DeepFolio 旁启动一个（需要 [uv](https://docs.astral.sh/uv/)）：
+
+```bash
+uvx --from "webrouter[mcp]" web-router-mcp --transport http
+```
+
+然后在服务端部署中设置：
+
+```bash
+NUXT_PUBLIC_SERVER_MODE=true
+NUXT_PUBLIC_WEB_SEARCH_PROVIDER=webrouter
+# 可选；以下为默认值
+NUXT_WEB_SEARCH_API_BASE=http://127.0.0.1:8000/mcp
+```
+
+该服务器默认监听 `127.0.0.1:8000`。若需从其他主机或容器访问，请使用 `--host 0.0.0.0` 启动，并在 `WEB_ROUTER_MCP_TOKEN` 中设置令牌（未设置令牌时它拒绝监听回环地址以外的地址），然后把 `NUXT_WEB_SEARCH_API_BASE` 设为其地址、`NUXT_WEB_SEARCH_API_KEY` 设为同一令牌。
+
+密钥只保存在 WebRouter 服务器上：没有密钥时，搜索和页面读取使用其免密钥后端；若该服务器环境中有服务商密钥（例如 `TAVILY_API_KEY` 或 `EXA_API_KEY`），则改用对应服务商并由其计费。搜索会把查询发送给实际处理的后端，页面读取会发送来源 URL。服务器选项请参阅 [WebRouter 文档](https://docs.webrouter.net/mcp-server)。
+
+搜索结果保留 URL、标题和摘要，应用可按需读取完整来源页面。新闻、时间、域名和语言过滤不受支持，应用会通过现有提示显示这些限制；结果数量在本地限制。服务端请求遵循[出站代理设置](#出站代理仅服务端模式)；默认的 `NUXT_NO_PROXY` 会让回环地址上的 WebRouter 服务器直连。
 
 ## 环境变量配置
 

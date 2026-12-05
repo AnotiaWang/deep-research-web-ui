@@ -171,6 +171,13 @@ it('keeps newest reasoning metadata whole within the history budget and accepts 
   assert.equal(agentTurnRequestSchema.safeParse({ ...turn, messages: [malformed] }).success, false)
 })
 
+it('accepts WebRouter as the Agent turn search provider', () => {
+  assert.equal(
+    agentTurnRequestSchema.parse({ ...turn, searchProvider: 'webrouter' }).searchProvider,
+    'webrouter',
+  )
+})
+
 it('keeps Lead, Evidence Worker and Report Writer languages aligned through the strict server wire', async () => {
   for (const [fallbackLocale, query, language, languageName, title, searchLanguage] of [
     ['en', '请分析新能源行业的最新发展。', 'zh', '中文', '新能源行业分析'],
